@@ -13,6 +13,8 @@ import init, {
 const $ = (id) => document.getElementById(id);
 const PROTECTED = "p.";
 const LANGUAGE_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+const COPIED_FOR_MS = 1600;
+const copiedTimers = new Map();
 const messages = JSON.parse($("messages").textContent);
 const REFUSALS = { 403: "anonymous_closed", 413: "too_long", 429: "too_many_shares" };
 
@@ -149,6 +151,20 @@ const deleteShare = async (event) => {
   $("delete-result").hidden = false;
 };
 
+const copy = async (event) => {
+  const button = event.currentTarget;
+  const field = $(button.dataset.copy);
+  try {
+    await navigator.clipboard.writeText(field.value);
+  } catch {
+    field.select();
+    return;
+  }
+  button.dataset.copied = "";
+  clearTimeout(copiedTimers.get(button));
+  copiedTimers.set(button, setTimeout(() => delete button.dataset.copied, COPIED_FOR_MS));
+};
+
 const chooseLanguage = (event) => {
   const { language } = event.currentTarget.dataset;
   document.cookie = `lang=${language}; path=/; max-age=${LANGUAGE_COOKIE_MAX_AGE}; samesite=strict`;
@@ -158,6 +174,7 @@ const chooseLanguage = (event) => {
 $("share")?.addEventListener("submit", share);
 $("delete")?.addEventListener("submit", deleteShare);
 $("generate")?.addEventListener("click", generatePassword);
+document.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", copy));
 document.querySelectorAll("[data-language]").forEach((button) => button.addEventListener("click", chooseLanguage));
 $("protect")?.addEventListener("change", toggleProtection);
 $("reveal-button")?.addEventListener("click", reveal);

@@ -10,9 +10,20 @@
 <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-<header>
-<a href="/">{{ name }}</a>
-<nav aria-label="{{ t.language_label }}">
+<svg class="sprite" width="0" height="0" aria-hidden="true">
+  <symbol id="i-pli" viewBox="0 0 24 24"><path d="M6 3h8.5L19 7.5V20a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v5h5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/></symbol>
+  <symbol id="i-wand" viewBox="0 0 24 24"><path d="M15 4V2M15 10V8M11 6h2M17 6h2M4 20l10-10"/></symbol>
+</svg>
+<header class="top">
+<div class="top-in">
+<span class="brand"><svg class="logo"><use href="#i-pli"/></svg><a href="/">{{ name }}</a></span>
+<div class="top-right">
+<nav class="lang" aria-label="{{ t.language_label }}">
 {% for language in crate::Language::ALL %}
 <button type="button" data-language="{{ language.code() }}" lang="{{ language.code() }}" aria-pressed="{{ language.code() == lang.code() }}">{{ language.messages().native_name }}</button>
 {% endfor %}
@@ -22,6 +33,8 @@
 {% else if login %}
 <p class="account"><a href="/auth/login">{{ t.log_in }}</a></p>
 {% endif %}
+</div>
+</div>
 </header>
 <main>
 {% block content %}{% endblock %}

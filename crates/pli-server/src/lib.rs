@@ -101,16 +101,17 @@ struct ShareRow {
     created: String,
     expires: String,
     status: &'static str,
+    kind: &'static str,
     changed: Option<String>,
 }
 
 impl ShareRow {
     fn new(share: Share, t: &Messages) -> Self {
-        let status = match share.status {
-            ShareStatus::Waiting => t.waiting,
-            ShareStatus::Read => t.read,
-            ShareStatus::Expired => t.expired,
-            ShareStatus::Destroyed => t.destroyed,
+        let (status, kind) = match share.status {
+            ShareStatus::Waiting => (t.waiting, "wait"),
+            ShareStatus::Read => (t.read, "read"),
+            ShareStatus::Expired => (t.expired, "exp"),
+            ShareStatus::Destroyed => (t.destroyed, "dead"),
         };
         ShareRow {
             id: share.id,
@@ -118,6 +119,7 @@ impl ShareRow {
             created: utc(share.created_at),
             expires: utc(share.expires_at),
             status,
+            kind,
             changed: share.changed_at.map(utc),
         }
     }

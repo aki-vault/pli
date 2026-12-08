@@ -535,7 +535,7 @@ async fn the_journal_tells_what_happened_without_content_or_key() {
 
     let row = |id: &str| {
         let start = dashboard.find(id).unwrap();
-        let end = dashboard[start..].find("</tr>").unwrap();
+        let end = dashboard[start..].find("</li>").unwrap();
         dashboard[start..start + end].to_string()
     };
     assert!(row(&read).contains("Lu"));

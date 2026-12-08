@@ -1,50 +1,73 @@
 {% extends "base.html" %}
 {% block content %}
 {% if !open %}
-<p class="note">{{ t.anonymous_closed }}</p>
+<div class="stack narrow">
+  <div class="card notice"><svg class="notice-icon"><use href="#i-lock"/></svg><p>{{ t.anonymous_closed }}</p></div>
+</div>
 {% else %}
-<form id="share">
-  <label for="secret">{{ t.secret_label }}</label>
-  <textarea id="secret" name="secret" rows="8" required autocomplete="off" spellcheck="false"></textarea>
-  <div>
-    <label class="option" for="password-length">{{ t.password_length }}</label>
-    <select id="password-length">
-      <option>16</option>
-      <option>20</option>
-      <option selected>24</option>
-      <option>32</option>
-      <option>48</option>
-      <option>64</option>
-    </select>
-    <button id="generate" type="button">{{ t.generate_password }}</button>
+<form id="share" class="stack">
+  <div class="hero">
+    <h1>{{ t.share_title }}</h1>
+    <p>{{ t.encrypted_note }}</p>
   </div>
-  {% if member %}
-  <label for="label">{{ t.label }}</label>
-  <input id="label" name="label" maxlength="200" autocomplete="off">
-  {% endif %}
-  <fieldset>
-    <legend>{{ t.expiration }}</legend>
-    <label><input type="radio" name="expires" value="1h" checked> {{ t.one_hour }}</label>
-    <label><input type="radio" name="expires" value="1d"> {{ t.one_day }}</label>
+  <div class="card form">
+    <div class="editor">
+      <label class="sr" for="secret">{{ t.secret_label }}</label>
+      <textarea id="secret" name="secret" rows="8" required autocomplete="off" spellcheck="false" placeholder="{{ t.secret_label }}"></textarea>
+      <div class="editor-bar">
+        <button id="generate" class="chip" type="button"><svg><use href="#i-wand"/></svg>{{ t.generate_password }}</button>
+        <label class="sr" for="password-length">{{ t.password_length }}</label>
+        <select id="password-length" class="mini-select">
+          <option>16</option>
+          <option>20</option>
+          <option selected>24</option>
+          <option>32</option>
+          <option>48</option>
+          <option>64</option>
+        </select>
+      </div>
+    </div>
+    <fieldset>
+      <legend class="field-label">{{ t.expiration }}</legend>
+      <div class="seg">
+        <label><input type="radio" name="expires" value="1h" checked><span>{{ t.one_hour }}</span></label>
+        <label><input type="radio" name="expires" value="1d"><span>{{ t.one_day }}</span></label>
+        {% if member %}
+        <label><input type="radio" name="expires" value="1w"><span>{{ t.one_week }}</span></label>
+        {% endif %}
+      </div>
+    </fieldset>
     {% if member %}
-    <label><input type="radio" name="expires" value="1w"> {{ t.one_week }}</label>
+    <div>
+      <label class="field-label" for="label">{{ t.label }}</label>
+      <input id="label" name="label" class="input" maxlength="200" autocomplete="off">
+    </div>
     {% endif %}
-  </fieldset>
-  <label class="option"><input type="checkbox" name="protect" id="protect"> {{ t.protect }}</label>
-  <div id="passphrase-field" hidden>
-    <label for="passphrase">{{ t.passphrase }}</label>
-    <input id="passphrase" name="passphrase" type="password" autocomplete="new-password">
-    <p class="note">{{ t.passphrase_note }}</p>
+    <div class="row">
+      <label class="row-title" for="protect">{{ t.protect }}</label>
+      <span class="switch"><input type="checkbox" name="protect" id="protect"><span></span></span>
+    </div>
+    <div id="passphrase-field" hidden>
+      <label class="field-label" for="passphrase">{{ t.passphrase }}</label>
+      <input id="passphrase" name="passphrase" class="input" type="password" autocomplete="new-password">
+      <p class="hint">{{ t.passphrase_note }}</p>
+    </div>
+    <button type="submit" class="primary"><svg><use href="#i-lock"/></svg>{{ t.create_link }}</button>
   </div>
-  <button type="submit">{{ t.create_link }}</button>
-  <p class="note">{{ t.encrypted_note }}</p>
 </form>
-<section id="result" hidden>
-  <label for="link">{{ t.link_label }}</label>
-  <input id="link" readonly>
-  <p id="passphrase-reminder" class="note" hidden>{{ t.passphrase_reminder }}</p>
-  <p class="note">{{ t.one_time_note }}</p>
-  <p><a href="/">{{ t.share_another }}</a></p>
+<section id="result" class="stack narrow" hidden>
+  <div class="card done">
+    <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <h2>{{ t.link_ready }}</h2>
+    <p class="sub">{{ t.one_time_note }}</p>
+    <div class="linkbox">
+      <label class="sr" for="link">{{ t.link_label }}</label>
+      <input id="link" readonly>
+      <button type="button" class="copy-button copy" data-copy="link"><span class="c-idle"><svg><use href="#i-copy"/></svg>{{ t.copy }}</span><span class="c-done"><svg><use href="#i-check"/></svg>{{ t.copied }}</span></button>
+    </div>
+    <p id="passphrase-reminder" class="warn" hidden><svg><use href="#i-key"/></svg>{{ t.passphrase_reminder }}</p>
+  </div>
+  <a class="secondary" href="/">{{ t.share_another }}</a>
 </section>
 {% endif %}
 {% endblock %}
