@@ -12,12 +12,15 @@ The browser generates a fresh post-quantum age identity (ML-KEM-768 + X25519) fo
 
 Opening a link does not touch the API. The ciphertext is fetched, and deleted in the same transaction, only when the recipient clicks the reveal button, which sends a POST. Link scanners in mail and chat tools follow URLs with GET requests, so opening the link on their side does not consume the secret.
 
+A file shared by a team member travels the same way, with its own identity. The browser encrypts the file and its name to it, sends the encrypted name to Pli and uploads the encrypted file straight to the object storage bucket through a presigned URL. Each click on Download uses one of 3 downloads and gets a download URL valid for 60 seconds. File links have no passphrase yet.
+
 With a passphrase, the text is first encrypted with the passphrase (age's scrypt), then to the link key. The server stores only the outer layer. Reading needs both the link and the passphrase.
 
 ## What the server sees
 
 - The ciphertext of each secret, until it is read, expires or is destroyed. Its size, and its expiry date.
 - For a protected secret, a verifier: SHA-256 of an HMAC-SHA256 token computed from the link key and the passphrase. It lets the server count wrong passphrases (the fifth destroys the secret) without learning the passphrase.
+- For a file: its encrypted name, its expiry date and how many downloads remain. The bucket holds the encrypted file and sees its size. Neither sees the name in clear.
 - The IP address of anonymous creators, kept in memory to enforce the per-address quota. Entries older than an hour are dropped at the next anonymous share, so one can stay longer on a quiet instance. Pli does not write it to the database or to its logs. Your reverse proxy may log it.
 - For a team member: the OIDC subject, mail address and admin flag, kept for the session (12 hours). The session token itself is stored as a SHA-256 hash.
 - For each team share, a journal: creator, mail address, optional label, language, creation and expiry dates, and whether and when it was read, destroyed or expired. The journal is deleted 90 days after creation.
@@ -49,6 +52,8 @@ These settings work at the SQLite level. They cannot reach blocks that the stora
 
 Expired secrets are deleted by a purge that runs every minute.
 
+The same purge deletes files from the bucket. What the provider keeps after a delete is out of Pli's reach: leave versioning off on the bucket and keep it out of replication and backups.
+
 ## Known limits
 
 - Admin rights are read at login and kept for the whole session. Removing someone from the admin group takes effect at their next login, up to 12 hours later.
@@ -56,4 +61,6 @@ Expired secrets are deleted by a purge that runs every minute.
 - `/auth/logout` answers a GET, so another site can log a member out.
 - The anonymous quota trusts the last value of the configured client IP header. It is only sound when the server is reachable through a single trusted proxy. See the README.
 - Error reports sent to Sentry have share ids, tokens and verifiers replaced by `[redacted]`, but stack traces and host details are sent as they are, and a mail delivery error may quote the recipient's address.
+- A download URL can be fetched again by whoever received it, until it lapses 60 seconds later. It goes only to the browser that clicked Download, never into the link.
+- The upload URL stays valid 15 minutes. A member who still holds it can replace the file during that time.
 - A panic message is also printed to stderr by Rust's default hook, without redaction.

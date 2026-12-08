@@ -43,6 +43,7 @@ All settings are environment variables. A blank value counts as unset. The serve
 | `PLI_NAME` | `Pli` | Name shown in the page title and the header. |
 | `PLI_DEFAULT_LANGUAGE` | `fr` | `fr` or `en`. Used when the browser asks for neither. |
 | `PLI_PUBLIC_URL` | none | Public base URL, without a trailing slash, such as `https://vault.example.com`. Required with OIDC. |
+| `PLI_DUMP_WARNING` | a generic text | Warning shown when a member picks a `.sql` file or a dump archive, in place of the built-in text in both languages. |
 
 ### Anonymous sharing
 
@@ -83,6 +84,47 @@ Register `PLI_PUBLIC_URL` followed by `/auth/callback` as the redirect URI. Pli 
 | `PLI_MAIL_FROM` | none | Sender address, such as `Pli <pli@example.com>`. Required with `PLI_SMTP_URL`. |
 
 The URL follows [lettre's format](https://docs.rs/lettre/latest/lettre/transport/smtp/struct.AsyncSmtpTransport.html#method.from_url): `smtps://user:pass@host` for SMTP over TLS, `smtp://user:pass@host:587?tls=required` for STARTTLS. A plain `smtp://host:587` sends everything unencrypted, which is fine only for a relay on the same private network. Mails go to the address in the member's userinfo and never contain the secret or its link.
+
+### Files
+
+Setting `PLI_S3_ENDPOINT` lets team members share files. The browser encrypts the file and its name, then uploads the ciphertext straight to the bucket through a presigned URL: the file never passes through Pli. A file link allows 3 downloads until it expires. Each click on Download uses one, and the server answers with a download URL valid for 60 seconds. Once the last URL has lapsed, or the link has expired, the purge deletes the object.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLI_S3_ENDPOINT` | none | S3 endpoint, such as `https://s3.gra.io.cloud.ovh.net`. Pli uses path-style URLs. |
+| `PLI_S3_BUCKET` | none | Required with the endpoint. Give Pli a bucket of its own. |
+| `PLI_S3_REGION` | none | Required with the endpoint, such as `gra`. |
+| `PLI_S3_ACCESS_KEY` | none | Required with the endpoint. |
+| `PLI_S3_SECRET_KEY` | none | Required with the endpoint. |
+
+The bucket needs:
+
+- credentials that can read, write and delete in this bucket and nowhere else;
+- versioning off, or a deleted file survives as an old version;
+- a CORS rule that lets `PLI_PUBLIC_URL` send `GET` and `PUT`;
+- a lifecycle rule that deletes objects after 8 days, as a safety net behind the purge (the longest expiry is a week).
+
+```json
+{"CORSRules": [{"AllowedOrigins": ["https://vault.example.com"], "AllowedMethods": ["GET", "PUT"], "AllowedHeaders": ["*"], "MaxAgeSeconds": 3600}]}
+```
+
+```json
+{"Rules": [{"ID": "pli-safety-net", "Status": "Enabled", "Filter": {"Prefix": ""}, "Expiration": {"Days": 8}}]}
+```
+
+Apply them with `aws s3api put-bucket-cors` and `aws s3api put-bucket-lifecycle-configuration`, pointing `--endpoint-url` at your provider. Pli adds the endpoint's origin to its `connect-src` policy on its own.
+
+The browser encrypts the whole file in memory, so uploads stop at 500 MB for now.
+
+For local work, [SeaweedFS](https://github.com/seaweedfs/seaweedfs) checks signatures and answers CORS for any origin:
+
+```sh
+echo '{"identities":[{"name":"pli","credentials":[{"accessKey":"pli","secretKey":"pli-local-secret"}],"actions":["Admin","Read","Write","List"]}]}' > /tmp/pli-s3.json
+docker run -d --name pli-s3 -p 8333:8333 -v /tmp/pli-s3.json:/etc/pli-s3.json chrislusf/seaweedfs server -s3 -s3.config=/etc/pli-s3.json
+docker exec pli-s3 sh -c 'echo "s3.bucket.create -name pli-files" | weed shell'
+PLI_S3_ENDPOINT=http://localhost:8333 PLI_S3_BUCKET=pli-files PLI_S3_REGION=us-east-1 \
+  PLI_S3_ACCESS_KEY=pli PLI_S3_SECRET_KEY=pli-local-secret make run
+```
 
 ### Monitoring
 

@@ -41,6 +41,7 @@ fn an_internal_error_reaches_sentry_without_the_share_id_or_content() {
         None,
         Anonymous::default(),
         Default::default(),
+        None,
     );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

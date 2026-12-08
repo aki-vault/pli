@@ -11,6 +11,7 @@ const OUTCOME_DESTROYED: &str = "destroyed";
 const OUTCOME_EXPIRED: &str = "expired";
 const JOURNAL_SECONDS: i64 = 90 * 86_400;
 const NOTICE_COLUMNS: &str = "email, COALESCE(label, id), language, created_at, outcome_at";
+pub(crate) const FILE_DOWNLOADS: i64 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareStatus {
@@ -49,6 +50,12 @@ pub(crate) struct Notice {
     pub(crate) language: Language,
     pub(crate) created_at: i64,
     pub(crate) at: i64,
+}
+
+pub(crate) struct Download {
+    pub(crate) name: Vec<u8>,
+    pub(crate) left: i64,
+    pub(crate) notice: Option<Notice>,
 }
 
 pub(crate) enum Reveal {
@@ -101,7 +108,14 @@ impl Store {
                  outcome TEXT CHECK (outcome IN ('read', 'destroyed', 'expired')),
                  outcome_at INTEGER
              ) STRICT;
-             CREATE INDEX IF NOT EXISTS shares_by_owner ON shares (owner, created_at);",
+             CREATE INDEX IF NOT EXISTS shares_by_owner ON shares (owner, created_at);
+             CREATE TABLE IF NOT EXISTS files (
+                 id TEXT PRIMARY KEY,
+                 name BLOB NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 downloads_left INTEGER NOT NULL,
+                 released_until INTEGER NOT NULL
+             ) STRICT;",
         )?;
         Ok(Store {
             conn: Arc::new(Mutex::new(conn)),
@@ -130,21 +144,59 @@ impl Store {
             params![id, ciphertext, expires_at, verifier],
         )?;
         if let Some(entry) = entry {
-            transaction.execute(
-                "INSERT INTO shares (id, owner, email, label, language, created_at, expires_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    id,
-                    entry.owner,
-                    entry.email,
-                    entry.label,
-                    entry.language.code(),
-                    now,
-                    expires_at
-                ],
-            )?;
+            journal(&transaction, id, now, expires_at, entry)?;
         }
         transaction.commit()
+    }
+
+    pub(crate) fn insert_file(
+        &self,
+        id: &str,
+        name: &[u8],
+        now: i64,
+        expires_at: i64,
+        released_until: i64,
+        entry: &Entry,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO files (id, name, expires_at, downloads_left, released_until)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, expires_at, FILE_DOWNLOADS, released_until],
+        )?;
+        journal(&transaction, id, now, expires_at, entry)?;
+        transaction.commit()
+    }
+
+    pub(crate) fn take_download(
+        &self,
+        id: &str,
+        now: i64,
+        released_until: i64,
+    ) -> rusqlite::Result<Option<Download>> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        let taken: Option<(Vec<u8>, i64)> = transaction
+            .query_row(
+                "UPDATE files SET downloads_left = downloads_left - 1, released_until = ?3
+                 WHERE id = ?1 AND downloads_left > 0 AND expires_at > ?2
+                 RETURNING name, downloads_left",
+                params![id, now, released_until],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((name, left)) = taken else {
+            return Ok(None);
+        };
+        let first_download = left == FILE_DOWNLOADS - 1;
+        let notice = if first_download {
+            record_outcome(&transaction, id, OUTCOME_READ, now)?
+        } else {
+            None
+        };
+        transaction.commit()?;
+        Ok(Some(Download { name, left, notice }))
     }
 
     pub(crate) fn take(
@@ -191,7 +243,13 @@ impl Store {
     pub(crate) fn remove(&self, id: &str, now: i64) -> rusqlite::Result<bool> {
         let conn = self.conn();
         let transaction = conn.unchecked_transaction()?;
-        let removed = transaction.execute("DELETE FROM secrets WHERE id = ?1", params![id])? > 0;
+        let secret_removed =
+            transaction.execute("DELETE FROM secrets WHERE id = ?1", params![id])? > 0;
+        let file_closed = transaction.execute(
+            "UPDATE files SET downloads_left = 0 WHERE id = ?1 AND downloads_left > 0",
+            params![id],
+        )? > 0;
+        let removed = secret_removed || file_closed;
         if removed {
             record_outcome(&transaction, id, OUTCOME_DESTROYED, now)?;
         }
@@ -206,6 +264,31 @@ impl Store {
             params![id],
             |row| row.get(0),
         )
+    }
+
+    pub(crate) fn is_file(&self, id: &str) -> rusqlite::Result<bool> {
+        self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM files WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn stale_files(&self, now: i64) -> rusqlite::Result<Vec<String>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT id FROM files
+             WHERE released_until <= ?1 AND (downloads_left = 0 OR expires_at <= ?1)",
+        )?;
+        statement
+            .query_map(params![now], |row| row.get(0))?
+            .collect()
+    }
+
+    pub(crate) fn forget_file(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn()
+            .execute("DELETE FROM files WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     pub(crate) fn purge_expired(&self, now: i64) -> rusqlite::Result<(usize, Vec<Notice>)> {
@@ -301,6 +384,29 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+fn journal(
+    conn: &Connection,
+    id: &str,
+    now: i64,
+    expires_at: i64,
+    entry: &Entry,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO shares (id, owner, email, label, language, created_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            id,
+            entry.owner,
+            entry.email,
+            entry.label,
+            entry.language.code(),
+            now,
+            expires_at
+        ],
+    )?;
+    Ok(())
 }
 
 fn record_outcome(

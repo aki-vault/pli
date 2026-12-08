@@ -53,6 +53,7 @@ impl Server {
             None,
             anonymous,
             Default::default(),
+            None,
         );
         Server { dir, store, app }
     }

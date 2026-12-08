@@ -4,11 +4,13 @@ mod limit;
 mod mail;
 mod metrics;
 mod report;
+mod storage;
 mod store;
 
 use askama::Template;
 use askama_web::WebTemplate;
 use axum::Extension;
+use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Path, Query, State};
@@ -19,9 +21,10 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -34,6 +37,7 @@ pub use mail::Mailer;
 use mail::Receipt;
 pub use metrics::{Metrics, metrics_app};
 pub use report::{report, sentry_options};
+pub use storage::{Storage, StorageConfig};
 pub use store::{Entry, ShareStatus, Store, now};
 use store::{Member, Notice, Reveal, Share};
 
@@ -53,10 +57,12 @@ const LABEL_MAX_CHARS: usize = 200;
 const ANONYMOUS_TEXT_BYTES: usize = 10 * 1_024;
 const ANONYMOUS_PER_HOUR: usize = 20;
 const AGE_ENVELOPE_BYTES: usize = 2 * 1_024;
+const FILE_NAME_BYTES: usize = 1_024;
+const UPLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
+const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(60);
 const IPV6_NETWORK_SEGMENTS: usize = 4;
 const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
-    style-src 'self'; connect-src 'self'; base-uri 'none'; \
-    form-action 'none'; frame-ancestors 'none'";
+    style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(Template, WebTemplate)]
 #[template(path = "index.html")]
@@ -68,6 +74,8 @@ struct IndexPage {
     member: bool,
     abuse: Option<String>,
     open: bool,
+    files: bool,
+    dump_warning: Option<String>,
 }
 
 #[derive(Template, WebTemplate)]
@@ -80,6 +88,7 @@ struct SecretPage {
     member: bool,
     abuse: Option<String>,
     anonymous: bool,
+    file: bool,
 }
 
 #[derive(Template, WebTemplate)]
@@ -167,6 +176,7 @@ struct Callback {
 pub struct Site {
     pub name: String,
     pub default_language: Language,
+    pub dump_warning: Option<String>,
 }
 
 impl Default for Site {
@@ -174,6 +184,7 @@ impl Default for Site {
         Site {
             name: "Pli".to_string(),
             default_language: Language::Fr,
+            dump_warning: None,
         }
     }
 }
@@ -208,8 +219,23 @@ struct AppState {
     anonymous: Arc<Anonymous>,
     limit: Arc<RateLimit>,
     metrics: Arc<Metrics>,
+    storage: Option<Storage>,
 }
 
+#[derive(Serialize)]
+struct NewFile {
+    id: String,
+    upload: String,
+}
+
+#[derive(Serialize)]
+struct FileLink {
+    url: String,
+    name: String,
+    left: i64,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn app(
     store: Store,
     assets: &std::path::Path,
@@ -218,7 +244,14 @@ pub fn app(
     mailer: Option<Mailer>,
     anonymous: Anonymous,
     metrics: Arc<Metrics>,
+    storage: Option<Storage>,
 ) -> Router {
+    let connect_src = match &storage {
+        Some(storage) => format!("connect-src 'self' {}", storage.origin()),
+        None => "connect-src 'self'".to_string(),
+    };
+    let csp = HeaderValue::try_from(format!("{CSP}; {connect_src}"))
+        .expect("a URL origin is a valid header value");
     let state = AppState {
         store,
         oidc: oidc.map(Arc::new),
@@ -227,6 +260,7 @@ pub fn app(
         anonymous: Arc::new(anonymous),
         limit: Arc::default(),
         metrics,
+        storage,
     };
     let auth = Router::new()
         .route(LOGIN_PATH, get(log_in))
@@ -239,15 +273,26 @@ pub fn app(
         .route("/s/{id}", get(secret_page))
         .route("/api/secrets", post(create_secret))
         .route("/api/secrets/{id}/reveal", post(reveal_secret));
+    let files = Router::new()
+        .route("/api/files", post(create_file))
+        .route("/api/files/{id}/download", post(download_file));
     let routes = if state.oidc.is_some() {
         routes.merge(auth)
+    } else {
+        routes
+    };
+    let routes = if state.storage.is_some() {
+        routes.merge(files)
     } else {
         routes
     };
     routes
         .layer(header(CACHE_CONTROL, "no-store"))
         .nest_service("/assets", ServeDir::new(assets))
-        .layer(header(CONTENT_SECURITY_POLICY, CSP))
+        .layer(SetResponseHeaderLayer::overriding(
+            CONTENT_SECURITY_POLICY,
+            csp,
+        ))
         .layer(header(REFERRER_POLICY, "no-referrer"))
         .layer(header(X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .with_state(state)
@@ -269,6 +314,20 @@ pub async fn purge(
         });
     }
     Ok(secrets)
+}
+
+pub async fn purge_files(store: &Store, storage: &Storage, now: i64) -> rusqlite::Result<usize> {
+    let mut deleted = 0;
+    for id in store.stale_files(now)? {
+        match storage.delete(&id).await {
+            Ok(()) => {
+                store.forget_file(&id)?;
+                deleted += 1;
+            }
+            Err(e) => report("file deletion failed", e.without_url()),
+        }
+    }
+    Ok(deleted)
 }
 
 fn header(
@@ -305,10 +364,14 @@ fn redirect(location: &str, cookies: &[String]) -> Response {
     response
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
     let mut buffer = vec![0u8; bytes];
     getrandom::fill(&mut buffer)?;
-    Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&buffer))
 }
 
 fn internal_error(e: impl std::fmt::Display) -> Response {
@@ -377,6 +440,8 @@ async fn index(State(state): State<AppState>, method: Method, headers: HeaderMap
         member,
         abuse: state.anonymous.abuse_contact.clone(),
         open: member || state.anonymous.enabled,
+        files: member && state.storage.is_some(),
+        dump_warning: state.site.dump_warning.clone(),
     }
     .into_response()
 }
@@ -390,6 +455,10 @@ async fn secret_page(
         Ok(anonymous) => anonymous,
         Err(e) => return internal_error(e),
     };
+    let file = match state.store.is_file(&id) {
+        Ok(file) => file,
+        Err(e) => return internal_error(e),
+    };
     let lang = Language::negotiate(&headers, state.site.default_language);
     SecretPage {
         name: state.site.name.clone(),
@@ -399,6 +468,7 @@ async fn secret_page(
         member: false,
         abuse: state.anonymous.abuse_contact.clone(),
         anonymous,
+        file,
     }
     .into_response()
 }
@@ -667,6 +737,78 @@ async fn reveal_secret(
             notify(&state, notice, Receipt::Destroyed);
             StatusCode::GONE.into_response()
         }
+        Err(e) => internal_error(e),
+    }
+}
+
+async fn create_file(
+    State(state): State<AppState>,
+    Query(params): Query<CreateParams>,
+    method: Method,
+    headers: HeaderMap,
+    name: Bytes,
+) -> Response {
+    let Some(storage) = &state.storage else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !name.starts_with(AGE_HEADER) || name.len() > FILE_NAME_BYTES + AGE_ENVELOPE_BYTES {
+        return (StatusCode::BAD_REQUEST, "not an encrypted file name").into_response();
+    }
+    let Some(label) = valid_label(params.label.as_deref()) else {
+        return (StatusCode::BAD_REQUEST, "invalid label").into_response();
+    };
+    let owner = match member(&state, &method, &headers).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => {
+            return (StatusCode::FORBIDDEN, "files are reserved to the team").into_response();
+        }
+        Err(response) => return response,
+    };
+    let entry = Entry {
+        owner: &owner.subject,
+        email: owner.email.as_deref(),
+        label,
+        language: Language::negotiate(&headers, state.site.default_language),
+    };
+    let id = match random_hex(ID_BYTES) {
+        Ok(id) => id,
+        Err(e) => return internal_error(e),
+    };
+    let created_at = now();
+    let upload_until = created_at + UPLOAD_URL_TTL.as_secs() as i64;
+    if let Err(e) = state.store.insert_file(
+        &id,
+        &name,
+        created_at,
+        created_at + params.expires.seconds(),
+        upload_until,
+        &entry,
+    ) {
+        return internal_error(e);
+    }
+    state.metrics.created_by_team();
+    let upload = storage.upload_url(&id, UPLOAD_URL_TTL);
+    (StatusCode::CREATED, Json(NewFile { id, upload })).into_response()
+}
+
+async fn download_file(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(storage) = &state.storage else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let now = now();
+    let released_until = now + DOWNLOAD_URL_TTL.as_secs() as i64;
+    match state.store.take_download(&id, now, released_until) {
+        Ok(Some(download)) => {
+            notify(&state, download.notice, Receipt::Read);
+            state.metrics.read();
+            Json(FileLink {
+                url: storage.download_url(&id, DOWNLOAD_URL_TTL),
+                name: hex(&download.name),
+                left: download.left,
+            })
+            .into_response()
+        }
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => internal_error(e),
     }
 }

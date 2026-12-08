@@ -60,6 +60,14 @@ pub struct Messages {
     pub report_abuse: &'static str,
     pub delete_label: &'static str,
     pub delete: &'static str,
+    pub kind_text: &'static str,
+    pub kind_file: &'static str,
+    pub file_label: &'static str,
+    pub dump_warning: &'static str,
+    pub downloads_note: &'static str,
+    pub file_received_title: &'static str,
+    pub file_received: &'static str,
+    pub download_file: &'static str,
     pub mail_read_subject: &'static str,
     pub mail_read_body: &'static str,
     pub mail_expired_subject: &'static str,
@@ -85,6 +93,11 @@ pub struct ScriptMessages {
     pub deleted: &'static str,
     pub delete_missing: &'static str,
     pub delete_failed: &'static str,
+    pub upload_failed: &'static str,
+    pub file_too_large: &'static str,
+    pub downloaded: &'static str,
+    pub download_failed: &'static str,
+    pub file_not_found: &'static str,
 }
 
 impl Language {

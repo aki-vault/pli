@@ -17,6 +17,11 @@ const COPIED_FOR_MS = 1600;
 const copiedTimers = new Map();
 const messages = JSON.parse($("messages").textContent);
 const REFUSALS = { 403: "anonymous_closed", 413: "too_long", 429: "too_many_shares" };
+const MAX_FILE_BYTES = 500 * 1000 * 1000;
+const REVOKE_AFTER_MS = 60 * 1000;
+const DUMP_NAME = /\.(sql|dump)(\.(tar|tgz|gz|bz2|xz|zst|zip|7z))*$|dump.*\.(zip|tar|tgz|gz|bz2|xz|zst|7z)$/i;
+
+class Refusal extends Error {}
 
 const lockLanguage = () => {
   document.querySelector("header nav").hidden = true;
@@ -33,40 +38,79 @@ const toggleProtection = (event) => {
   $("passphrase").required = protect;
 };
 
+const isFileMode = (form) => form.elements.kind?.value === "file";
+
+const chooseKind = (event) => {
+  const form = event.currentTarget;
+  const file = isFileMode(form);
+  $("text-field").hidden = file;
+  $("file-field").hidden = !file;
+  $("protect-row").hidden = file;
+  form.elements.secret.required = !file;
+  form.elements.file.required = file;
+  if (file) {
+    form.elements.protect.checked = false;
+    $("passphrase-field").hidden = true;
+    $("passphrase").required = false;
+  }
+};
+
+const chooseFile = (event) => {
+  const file = event.currentTarget.files[0];
+  $("dump-warning").hidden = !(file && DUMP_NAME.test(file.name));
+};
+
+const shareText = async (form, secretKey, publicKey, query) => {
+  const plaintext = new TextEncoder().encode(form.elements.secret.value);
+  const protect = form.elements.protect.checked;
+  const passphrase = form.elements.passphrase.value;
+  const ciphertext = protect
+    ? encrypt_with_passphrase(publicKey, passphrase, plaintext)
+    : encrypt(publicKey, plaintext);
+  const headers = protect ? { "Pli-Verifier": token_verifier(passphrase_token(secretKey, passphrase)) } : {};
+  const response = await fetch(`/api/secrets?${query}`, { method: "POST", headers, body: ciphertext });
+  if (REFUSALS[response.status]) throw new Refusal(messages[REFUSALS[response.status]]);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.text();
+};
+
+const shareFile = async (form, publicKey, query) => {
+  const file = form.elements.file.files[0];
+  if (file.size > MAX_FILE_BYTES) throw new Refusal(messages.file_too_large);
+  const name = encrypt(publicKey, new TextEncoder().encode(file.name));
+  const response = await fetch(`/api/files?${query}`, { method: "POST", body: name });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const { id, upload } = await response.json();
+  const ciphertext = encrypt(publicKey, new Uint8Array(await file.arrayBuffer()));
+  const stored = await fetch(upload, { method: "PUT", body: ciphertext });
+  if (!stored.ok) throw new Error(`HTTP ${stored.status}`);
+  return id;
+};
+
 const share = async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector("button[type=submit]");
+  const file = isFileMode(form);
   button.disabled = true;
   try {
     await init();
     const [secretKey, publicKey] = generate_identity();
-    const plaintext = new TextEncoder().encode(form.elements.secret.value);
-    const protect = form.elements.protect.checked;
-    const passphrase = form.elements.passphrase.value;
-    const ciphertext = protect
-      ? encrypt_with_passphrase(publicKey, passphrase, plaintext)
-      : encrypt(publicKey, plaintext);
-    const headers = protect ? { "Pli-Verifier": token_verifier(passphrase_token(secretKey, passphrase)) } : {};
     const query = new URLSearchParams({ expires: form.elements.expires.value });
     const label = form.elements.label?.value.trim();
     if (label) query.set("label", label);
-    const response = await fetch(`/api/secrets?${query}`, { method: "POST", headers, body: ciphertext });
-    if (REFUSALS[response.status]) {
-      showError(messages[REFUSALS[response.status]]);
-      button.disabled = false;
-      return;
-    }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const id = await response.text();
+    const protect = !file && form.elements.protect.checked;
+    const id = file ? await shareFile(form, publicKey, query) : await shareText(form, secretKey, publicKey, query);
     form.hidden = true;
     $("link").value = `${location.origin}/s/${id}#${protect ? PROTECTED : ""}${secretKey}`;
     $("passphrase-reminder").hidden = !protect;
+    $("one-time-note").hidden = file;
+    $("downloads-note").hidden = !file;
     $("result").hidden = false;
     lockLanguage();
     $("link").select();
-  } catch {
-    showError(messages.create_failed);
+  } catch (error) {
+    showError(error instanceof Refusal ? error.message : messages[file ? "upload_failed" : "create_failed"]);
     button.disabled = false;
   }
 };
@@ -132,6 +176,48 @@ const reveal = async () => {
   }
 };
 
+const fromHex = (hex) => Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+
+const save = (bytes, name) => {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  const link = Object.assign(document.createElement("a"), { href: url, download: name });
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
+};
+
+const download = async () => {
+  const { key } = linkFragment();
+  const id = location.pathname.split("/").pop();
+  const button = $("download-button");
+  button.disabled = true;
+  try {
+    await init();
+    if (!is_valid_identity(key)) {
+      showError(messages.damaged_link);
+      return;
+    }
+    const response = await fetch(`/api/files/${encodeURIComponent(id)}/download`, { method: "POST" });
+    if (response.status === 404) {
+      $("reveal").hidden = true;
+      showError(messages.file_not_found);
+      return;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { url, name, left } = await response.json();
+    const stored = await fetch(url);
+    if (!stored.ok) throw new Error(`HTTP ${stored.status}`);
+    const plaintext = decrypt(key, new Uint8Array(await stored.arrayBuffer()));
+    save(plaintext, new TextDecoder().decode(decrypt(key, fromHex(name))));
+    $("error").hidden = true;
+    $("download-status").textContent = messages.downloaded.replace("{left}", left);
+    $("download-status").hidden = false;
+    button.disabled = left === 0;
+  } catch {
+    showError(messages.download_failed);
+    button.disabled = false;
+  }
+};
+
 const generatePassword = async () => {
   try {
     await init();
@@ -173,6 +259,9 @@ const chooseLanguage = (event) => {
 };
 
 $("share")?.addEventListener("submit", share);
+$("share")?.addEventListener("change", (event) => event.target.name === "kind" && chooseKind(event));
+$("file")?.addEventListener("change", chooseFile);
+$("download-button")?.addEventListener("click", download);
 $("delete")?.addEventListener("submit", deleteShare);
 $("generate")?.addEventListener("click", generatePassword);
 document.querySelectorAll("[data-copy]").forEach((button) => button.addEventListener("click", copy));

@@ -11,7 +11,21 @@
     <p>{{ t.encrypted_note }}</p>
   </div>
   <div class="card form">
-    <div class="editor">
+    {% if files %}
+    <fieldset>
+      <legend class="sr">{{ t.secret_label }}</legend>
+      <div class="seg">
+        <label><input type="radio" name="kind" value="text" checked><span>{{ t.kind_text }}</span></label>
+        <label><input type="radio" name="kind" value="file"><span>{{ t.kind_file }}</span></label>
+      </div>
+    </fieldset>
+    <div id="file-field" hidden>
+      <label class="field-label" for="file">{{ t.file_label }}</label>
+      <input id="file" name="file" class="input file-input" type="file">
+      <p id="dump-warning" class="warn left-warn" hidden><svg><use href="#i-key"/></svg>{% if let Some(warning) = dump_warning %}{{ warning }}{% else %}{{ t.dump_warning }}{% endif %}</p>
+    </div>
+    {% endif %}
+    <div id="text-field" class="editor">
       <label class="sr" for="secret">{{ t.secret_label }}</label>
       <textarea id="secret" name="secret" rows="8" required autocomplete="off" spellcheck="false" placeholder="{{ t.secret_label }}"></textarea>
       <div class="editor-bar">
@@ -43,7 +57,7 @@
       <input id="label" name="label" class="input" maxlength="200" autocomplete="off">
     </div>
     {% endif %}
-    <div class="row">
+    <div id="protect-row" class="row">
       <label class="row-title" for="protect">{{ t.protect }}</label>
       <span class="switch"><input type="checkbox" name="protect" id="protect"><span></span></span>
     </div>
@@ -59,7 +73,8 @@
   <div class="card done">
     <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
     <h2>{{ t.link_ready }}</h2>
-    <p class="sub">{{ t.one_time_note }}</p>
+    <p id="one-time-note" class="sub">{{ t.one_time_note }}</p>
+    <p id="downloads-note" class="sub" hidden>{{ t.downloads_note }}</p>
     <div class="linkbox">
       <label class="sr" for="link">{{ t.link_label }}</label>
       <input id="link" readonly>

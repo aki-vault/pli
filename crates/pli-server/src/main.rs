@@ -1,7 +1,7 @@
 use axum::http::HeaderName;
 use pli_server::{
-    Anonymous, Language, Mailer, Metrics, Oidc, OidcConfig, Site, Store, app, metrics_app, now,
-    purge, report, sentry_options,
+    Anonymous, Language, Mailer, Metrics, Oidc, OidcConfig, Site, Storage, StorageConfig, Store,
+    app, metrics_app, now, purge, purge_files, report, sentry_options,
 };
 use std::env;
 use std::net::SocketAddr;
@@ -47,6 +47,7 @@ fn site() -> Result<Site, String> {
     Ok(Site {
         name: var("PLI_NAME").unwrap_or(defaults.name),
         default_language,
+        dump_warning: var("PLI_DUMP_WARNING"),
     })
 }
 
@@ -82,6 +83,30 @@ fn mailer() -> Result<Option<Mailer>, Box<dyn std::error::Error>> {
     };
     let from = required("PLI_MAIL_FROM", SMTP_URL)?;
     Ok(Some(Mailer::new(&url, &from)?))
+}
+
+fn storage() -> Result<Option<Storage>, String> {
+    const ENDPOINT: &str = "PLI_S3_ENDPOINT";
+    only_with(
+        ENDPOINT,
+        &[
+            "PLI_S3_BUCKET",
+            "PLI_S3_REGION",
+            "PLI_S3_ACCESS_KEY",
+            "PLI_S3_SECRET_KEY",
+        ],
+    )?;
+    let Some(endpoint) = var(ENDPOINT) else {
+        return Ok(None);
+    };
+    Storage::new(StorageConfig {
+        endpoint,
+        bucket: required("PLI_S3_BUCKET", ENDPOINT)?,
+        region: required("PLI_S3_REGION", ENDPOINT)?,
+        access_key: required("PLI_S3_ACCESS_KEY", ENDPOINT)?,
+        secret_key: required("PLI_S3_SECRET_KEY", ENDPOINT)?,
+    })
+    .map(Some)
 }
 
 fn number(name: &str, default: usize) -> Result<usize, String> {
@@ -120,12 +145,22 @@ fn anonymous() -> Result<Anonymous, String> {
     })
 }
 
-async fn purge_loop(store: Store, mailer: Option<Mailer>, metrics: Arc<Metrics>) {
+async fn purge_loop(
+    store: Store,
+    mailer: Option<Mailer>,
+    metrics: Arc<Metrics>,
+    storage: Option<Storage>,
+) {
     let mut interval = tokio::time::interval(PURGE_INTERVAL);
     loop {
         interval.tick().await;
         if let Err(e) = purge(&store, mailer.as_ref(), &metrics, now()).await {
             report("purge failed", e);
+        }
+        if let Some(storage) = &storage
+            && let Err(e) = purge_files(&store, storage, now()).await
+        {
+            report("file purge failed", e);
         }
     }
 }
@@ -197,6 +232,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let anonymous = anonymous()?;
     let oidc_config = oidc_config()?;
     let mailer = mailer()?;
+    let storage = storage()?;
     let oidc = match oidc_config {
         Some(config) => Some(Oidc::discover(config).await?),
         None => None,
@@ -205,13 +241,20 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::open(&database)?;
     let metrics = Arc::new(Metrics::default());
     serve_metrics(metrics.clone()).await?;
-    tokio::spawn(purge_loop(store.clone(), mailer.clone(), metrics.clone()));
+    tokio::spawn(purge_loop(
+        store.clone(),
+        mailer.clone(),
+        metrics.clone(),
+        storage.clone(),
+    ));
     let listener = TcpListener::bind(&address).await?;
     println!("Pli listening on http://{address}");
     axum::serve(
         listener,
-        app(store, &assets, site, oidc, mailer, anonymous, metrics)
-            .into_make_service_with_connect_info::<SocketAddr>(),
+        app(
+            store, &assets, site, oidc, mailer, anonymous, metrics, storage,
+        )
+        .into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(terminated())
     .await?;

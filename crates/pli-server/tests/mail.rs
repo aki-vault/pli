@@ -44,6 +44,7 @@ impl Team {
             Some(mailer),
             Anonymous::default(),
             Default::default(),
+            None,
         );
         Team {
             _dir: dir,
