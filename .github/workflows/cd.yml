@@ -55,7 +55,7 @@ jobs:
   deploy:
     name: Production deployment
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: l3s-runners
     permissions: {}
     environment:
       name: production
