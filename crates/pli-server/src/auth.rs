@@ -1,10 +1,11 @@
 use crate::store::Member;
 use openidconnect::core::{CoreClient, CoreGenderClaim, CoreProviderMetadata, CoreResponseType};
+use openidconnect::http::StatusCode;
 use openidconnect::{
     AccessToken, AdditionalClaims, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret,
     CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce,
-    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
-    SubjectIdentifier, UserInfoClaims, reqwest,
+    OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RequestTokenError,
+    Scope, SubjectIdentifier, UserInfoClaims, UserInfoError, reqwest,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -122,7 +123,10 @@ impl Oidc {
             .set_pkce_verifier(PkceCodeVerifier::new(verifier.to_string()))
             .request_async(&self.http)
             .await
-            .map_err(provider)?;
+            .map_err(|e| match e {
+                RequestTokenError::ServerResponse(_) => AuthError::Rejected,
+                e => provider(e),
+            })?;
         let id_token = tokens
             .extra_fields()
             .id_token()
@@ -155,7 +159,14 @@ impl Oidc {
             .map_err(provider)?
             .request_async(&self.http)
             .await
-            .map_err(provider)?;
+            .map_err(|e| match e {
+                UserInfoError::Response(status, ..)
+                    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN =>
+                {
+                    AuthError::Rejected
+                }
+                e => provider(e),
+            })?;
         let groups = &claims.additional_claims().groups;
         Ok(groups.contains(&self.group).then(|| Member {
             subject: claims.subject().to_string(),

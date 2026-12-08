@@ -69,6 +69,8 @@ const CLIENT: Account = Account {
     groups: &["staff"],
 };
 
+const OUTAGE_TOKEN: &str = "outage";
+
 struct Grant {
     account: Account,
     nonce: String,
@@ -160,17 +162,23 @@ async fn jwks(State(provider): State<Provider>) -> Json<CoreJsonWebKeySet> {
 async fn token(
     State(provider): State<Provider>,
     Form(form): Form<HashMap<String, String>>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let invalid_grant = || {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_grant" })),
+        )
+    };
     let grant = provider
         .ledger
         .lock()
         .unwrap()
         .codes
         .remove(&form["code"])
-        .ok_or(StatusCode::BAD_REQUEST)?;
+        .ok_or_else(invalid_grant)?;
     let verifier = PkceCodeVerifier::new(form["code_verifier"].clone());
     if PkceCodeChallenge::from_code_verifier_sha256(&verifier).as_str() != grant.challenge {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(invalid_grant());
     }
     let now = chrono::Utc::now();
     let claims = CoreIdTokenClaims::new(
@@ -207,6 +215,9 @@ async fn userinfo(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    if token == OUTAGE_TOKEN {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let account = *provider
         .ledger
         .lock()
@@ -317,6 +328,11 @@ impl TeamServer {
     }
 
     async fn log_in(&self, account: Account) -> Reply {
+        self.log_in_with(|location| self.provider.authorize(location, account))
+            .await
+    }
+
+    async fn log_in_with(&self, code_for: impl FnOnce(&Url) -> String) -> Reply {
         let login = self.send(Method::GET, "/auth/login", &[], b"").await;
         assert_eq!(login.status, StatusCode::SEE_OTHER);
         let location = Url::parse(login.header("location")).unwrap();
@@ -326,7 +342,7 @@ impl TeamServer {
             .unwrap()
             .1
             .into_owned();
-        let code = self.provider.authorize(&location, account);
+        let code = code_for(&location);
         let cookie = login.cookie("pli_login").expect("login state cookie");
         self.send(
             Method::GET,
@@ -438,6 +454,16 @@ async fn the_api_takes_an_oidc_access_token_as_a_bearer() {
 }
 
 #[tokio::test]
+async fn a_provider_outage_is_not_mistaken_for_a_refused_bearer() {
+    let server = TeamServer::start().await;
+    let bearer = format!("Bearer {OUTAGE_TOKEN}");
+
+    let created = server.create_as(("authorization", &bearer), "1h").await;
+
+    assert_eq!(created.status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn a_session_cookie_sent_from_another_site_does_not_act_as_the_member() {
     let server = TeamServer::start().await;
     let session = server.session(ALICE).await;
@@ -468,6 +494,16 @@ async fn a_login_callback_whose_state_does_not_match_is_refused() {
             b"",
         )
         .await;
+
+    assert_eq!(callback.status, StatusCode::BAD_REQUEST);
+    assert_eq!(callback.cookie("pli_session"), None);
+}
+
+#[tokio::test]
+async fn a_login_callback_with_a_code_the_provider_refuses_is_refused() {
+    let server = TeamServer::start().await;
+
+    let callback = server.log_in_with(|_| "never-issued".to_string()).await;
 
     assert_eq!(callback.status, StatusCode::BAD_REQUEST);
     assert_eq!(callback.cookie("pli_session"), None);

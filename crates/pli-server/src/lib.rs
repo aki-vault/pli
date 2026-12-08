@@ -340,11 +340,12 @@ async fn member(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
     if let Some(token) = bearer {
-        return oidc.member_from_token(token).await.map_err(|e| {
-            if let AuthError::Provider(e) = e {
-                report("bearer token refused", e);
+        return oidc.member_from_token(token).await.map_err(|e| match e {
+            AuthError::Rejected => StatusCode::UNAUTHORIZED.into_response(),
+            AuthError::Provider(e) => {
+                report("bearer check failed", e);
+                StatusCode::BAD_GATEWAY.into_response()
             }
-            StatusCode::UNAUTHORIZED.into_response()
         });
     }
     let same_origin = headers
