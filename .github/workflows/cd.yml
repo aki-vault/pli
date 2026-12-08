@@ -60,12 +60,10 @@ jobs:
     environment:
       name: production
       url: https://vault.inrage.fr
+    env:
+      ARGOCD_SERVER: argocd.inrage.cloud
+      ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
     steps:
-      - uses: clowdhaus/argo-cd-action@v4.2.1
-        with:
-          version: 2.6.7
-          command: login ${{ secrets.ARGOCD_SERVER }}
-          options: --password ${{ secrets.ARGOCD_PASSWORD }} --username ${{ secrets.ARGOCD_USERNAME }}
       - uses: clowdhaus/argo-cd-action@v4.2.1
         with:
           version: 2.6.7
