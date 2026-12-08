@@ -122,6 +122,7 @@ const reveal = async () => {
     const ciphertext = new Uint8Array(await response.arrayBuffer());
     const plaintext = isProtected ? decrypt_with_passphrase(key, passphrase, ciphertext) : decrypt(key, ciphertext);
     $("plaintext").value = new TextDecoder().decode(plaintext);
+    history.replaceState(null, "", location.pathname);
     $("error").hidden = true;
     $("reveal").hidden = true;
     $("revealed").hidden = false;
