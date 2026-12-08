@@ -1,7 +1,11 @@
 use age::secrecy::ExposeSecret;
+use age::stream::StreamWriter;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::fmt;
+use std::io::{self, Write};
+use std::rc::Rc;
 use std::str::FromStr;
 
 #[cfg(target_arch = "wasm32")]
@@ -28,6 +32,7 @@ pub enum Error {
     Encrypt(age::EncryptError),
     Decrypt(age::DecryptError),
     Random(getrandom::Error),
+    Io(io::Error),
 }
 
 impl fmt::Display for Error {
@@ -37,11 +42,69 @@ impl fmt::Display for Error {
             Error::Encrypt(e) => e.fmt(f),
             Error::Decrypt(e) => e.fmt(f),
             Error::Random(e) => e.fmt(f),
+            Error::Io(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+#[derive(Clone, Default)]
+struct Output(Rc<RefCell<Vec<u8>>>);
+
+impl Output {
+    fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut self.0.borrow_mut())
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub struct StreamEncryptor {
+    writer: Option<StreamWriter<Output>>,
+    output: Output,
+}
+
+impl StreamEncryptor {
+    pub fn new(recipient: &str) -> Result<Self, Error> {
+        let recipient =
+            age::pq::Recipient::from_str(recipient.trim()).map_err(|_| Error::InvalidKey)?;
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                .map_err(Error::Encrypt)?;
+        let output = Output::default();
+        let writer = encryptor.wrap_output(output.clone()).map_err(Error::Io)?;
+        Ok(StreamEncryptor {
+            writer: Some(writer),
+            output,
+        })
+    }
+
+    pub fn push(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+        let writer = self.writer.as_mut().ok_or_else(finished)?;
+        writer.write_all(plaintext).map_err(Error::Io)?;
+        Ok(self.output.take())
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<u8>, Error> {
+        let writer = self.writer.take().ok_or_else(finished)?;
+        writer.finish().map_err(Error::Io)?;
+        Ok(self.output.take())
+    }
+}
+
+fn finished() -> Error {
+    Error::Io(io::Error::other("encryption already finished"))
+}
 
 pub fn generate_identity() -> Identity {
     let identity = age::pq::Identity::generate();

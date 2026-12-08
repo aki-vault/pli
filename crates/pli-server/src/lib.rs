@@ -26,7 +26,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tower_http::services::ServeDir;
-use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::set_header::{SetResponseHeader, SetResponseHeaderLayer};
 
 use auth::{AuthError, CALLBACK_PATH};
 pub use auth::{Oidc, OidcConfig};
@@ -37,9 +37,10 @@ pub use mail::Mailer;
 use mail::Receipt;
 pub use metrics::{Metrics, metrics_app};
 pub use report::{report, sentry_options};
-pub use storage::{Storage, StorageConfig};
+use storage::{MAX_PARTS, Part};
+pub use storage::{Storage, StorageConfig, StorageError};
 pub use store::{Entry, ShareStatus, Store, now};
-use store::{Member, Notice, Reveal, Share};
+use store::{Member, Notice, Reveal, Share, Upload};
 
 const AGE_HEADER: &[u8] = b"age-encryption.org/v1\n";
 const ID_BYTES: usize = 16;
@@ -58,11 +59,19 @@ const ANONYMOUS_TEXT_BYTES: usize = 10 * 1_024;
 const ANONYMOUS_PER_HOUR: usize = 20;
 const AGE_ENVELOPE_BYTES: usize = 2 * 1_024;
 const FILE_NAME_BYTES: usize = 1_024;
-const UPLOAD_URL_TTL: Duration = Duration::from_secs(15 * 60);
+const UPLOAD_HEADER: &str = "pli-upload";
+const PART_URL_TTL: Duration = Duration::from_secs(15 * 60);
+const MAX_FILE_BYTES: u64 = 5 * 1_024 * 1_024 * 1_024;
+const STREAM_CHUNK_BYTES: u64 = 64 * 1_024;
+const STREAM_TAG_BYTES: u64 = 16;
+const MAX_STORED_BYTES: u64 = MAX_FILE_BYTES
+    + MAX_FILE_BYTES.div_ceil(STREAM_CHUNK_BYTES) * STREAM_TAG_BYTES
+    + AGE_ENVELOPE_BYTES as u64;
 const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(60);
 const IPV6_NETWORK_SEGMENTS: usize = 4;
 const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
-    style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    style-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; \
+    frame-ancestors 'none'";
 
 #[derive(Template, WebTemplate)]
 #[template(path = "index.html")]
@@ -89,6 +98,7 @@ struct SecretPage {
     abuse: Option<String>,
     anonymous: bool,
     file: bool,
+    size: Option<i64>,
 }
 
 #[derive(Template, WebTemplate)]
@@ -225,7 +235,7 @@ struct AppState {
 #[derive(Serialize)]
 struct NewFile {
     id: String,
-    upload: String,
+    token: String,
 }
 
 #[derive(Serialize)]
@@ -275,6 +285,8 @@ pub fn app(
         .route("/api/secrets/{id}/reveal", post(reveal_secret));
     let files = Router::new()
         .route("/api/files", post(create_file))
+        .route("/api/files/{id}/parts/{number}", post(file_part))
+        .route("/api/files/{id}/complete", post(complete_file))
         .route("/api/files/{id}/download", post(download_file));
     let routes = if state.oidc.is_some() {
         routes.merge(auth)
@@ -288,7 +300,14 @@ pub fn app(
     };
     routes
         .layer(header(CACHE_CONTROL, "no-store"))
-        .nest_service("/assets", ServeDir::new(assets))
+        .nest_service(
+            "/assets",
+            SetResponseHeader::overriding(
+                ServeDir::new(assets),
+                CACHE_CONTROL,
+                HeaderValue::from_static("no-cache"),
+            ),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             CONTENT_SECURITY_POLICY,
             csp,
@@ -318,13 +337,17 @@ pub async fn purge(
 
 pub async fn purge_files(store: &Store, storage: &Storage, now: i64) -> rusqlite::Result<usize> {
     let mut deleted = 0;
-    for id in store.stale_files(now)? {
-        match storage.delete(&id).await {
+    for (id, upload_id) in store.stale_files(now)? {
+        let removed = match upload_id {
+            Some(upload_id) => storage.abort_upload(&id, &upload_id).await,
+            None => storage.delete(&id).await,
+        };
+        match removed {
             Ok(()) => {
                 store.forget_file(&id)?;
                 deleted += 1;
             }
-            Err(e) => report("file deletion failed", e.without_url()),
+            Err(e) => report("file deletion failed", e),
         }
     }
     Ok(deleted)
@@ -455,8 +478,8 @@ async fn secret_page(
         Ok(anonymous) => anonymous,
         Err(e) => return internal_error(e),
     };
-    let file = match state.store.is_file(&id) {
-        Ok(file) => file,
+    let (file, size) = match state.store.file_size(&id) {
+        Ok(size) => (size.is_some(), size.flatten()),
         Err(e) => return internal_error(e),
     };
     let lang = Language::negotiate(&headers, state.site.default_language);
@@ -469,6 +492,7 @@ async fn secret_page(
         abuse: state.anonymous.abuse_contact.clone(),
         anonymous,
         file,
+        size,
     }
     .into_response()
 }
@@ -770,25 +794,118 @@ async fn create_file(
         label,
         language: Language::negotiate(&headers, state.site.default_language),
     };
-    let id = match random_hex(ID_BYTES) {
-        Ok(id) => id,
-        Err(e) => return internal_error(e),
+    let (id, token) = match (random_hex(ID_BYTES), random_hex(SESSION_BYTES)) {
+        (Ok(id), Ok(token)) => (id, token),
+        (Err(e), _) | (_, Err(e)) => return internal_error(e),
+    };
+    let upload_id = match storage.start_upload(&id).await {
+        Ok(upload_id) => upload_id,
+        Err(e) => {
+            report("upload start failed", e);
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
     };
     let created_at = now();
-    let upload_until = created_at + UPLOAD_URL_TTL.as_secs() as i64;
     if let Err(e) = state.store.insert_file(
         &id,
         &name,
+        &upload_id,
+        &pli_crypto::token_verifier(token.as_bytes()),
         created_at,
         created_at + params.expires.seconds(),
-        upload_until,
         &entry,
     ) {
         return internal_error(e);
     }
     state.metrics.created_by_team();
-    let upload = storage.upload_url(&id, UPLOAD_URL_TTL);
-    (StatusCode::CREATED, Json(NewFile { id, upload })).into_response()
+    (StatusCode::CREATED, Json(NewFile { id, token })).into_response()
+}
+
+fn sender_upload(state: &AppState, id: &str, headers: &HeaderMap) -> Result<Upload, Response> {
+    let Some(token) = headers.get(UPLOAD_HEADER).map(HeaderValue::as_bytes) else {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    };
+    let verifier = pli_crypto::token_verifier(token);
+    match state.store.upload(id, &verifier, now()) {
+        Ok(Some(upload)) => Ok(upload),
+        Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
+        Err(e) => Err(internal_error(e)),
+    }
+}
+
+async fn file_part(
+    State(state): State<AppState>,
+    Path((id, number)): Path<(String, u16)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(storage) = &state.storage else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !(1..=MAX_PARTS).contains(&number) {
+        return (StatusCode::BAD_REQUEST, "part number out of range").into_response();
+    }
+    match sender_upload(&state, &id, &headers) {
+        Ok(Upload::Pending(upload_id)) => storage
+            .part_url(&id, &upload_id, number, PART_URL_TTL)
+            .into_response(),
+        Ok(Upload::Finished) => StatusCode::NOT_FOUND.into_response(),
+        Err(response) => response,
+    }
+}
+
+fn is_whole(parts: &[Part], count: usize) -> bool {
+    parts.len() == count
+        && parts
+            .iter()
+            .zip(1..)
+            .all(|(part, number)| part.number == number)
+}
+
+async fn complete_file(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    count: String,
+) -> Response {
+    let Some(storage) = &state.storage else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(count) = count.trim().parse::<usize>() else {
+        return (StatusCode::BAD_REQUEST, "invalid part count").into_response();
+    };
+    let upload_id = match sender_upload(&state, &id, &headers) {
+        Ok(Upload::Pending(upload_id)) => upload_id,
+        Ok(Upload::Finished) => return StatusCode::NO_CONTENT.into_response(),
+        Err(response) => return response,
+    };
+    let parts = match storage.parts(&id, &upload_id).await {
+        Ok(parts) => parts,
+        Err(e) => {
+            report("upload listing failed", e);
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    if !is_whole(&parts, count) {
+        return (StatusCode::CONFLICT, "parts missing").into_response();
+    }
+    let size: u64 = parts.iter().map(|part| part.size).sum();
+    if size > MAX_STORED_BYTES {
+        return match state.store.remove(&id, now()) {
+            Ok(_) => (StatusCode::PAYLOAD_TOO_LARGE, "file too large").into_response(),
+            Err(e) => internal_error(e),
+        };
+    }
+    if let Err(e) = storage.complete_upload(&id, &upload_id, &parts).await {
+        report("upload completion failed", e);
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let Ok(size) = i64::try_from(size) else {
+        return internal_error("upload size overflows");
+    };
+    match state.store.finish_upload(&id, size) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => internal_error(e),
+    }
 }
 
 async fn download_file(State(state): State<AppState>, Path(id): Path<String>) -> Response {

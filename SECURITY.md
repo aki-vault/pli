@@ -12,7 +12,7 @@ The browser generates a fresh post-quantum age identity (ML-KEM-768 + X25519) fo
 
 Opening a link does not touch the API. The ciphertext is fetched, and deleted in the same transaction, only when the recipient clicks the reveal button, which sends a POST. Link scanners in mail and chat tools follow URLs with GET requests, so opening the link on their side does not consume the secret.
 
-A file shared by a team member travels the same way, with its own identity. The browser encrypts the file and its name to it, sends the encrypted name to Pli and uploads the encrypted file straight to the object storage bucket through a presigned URL. Each click on Download uses one of 3 downloads and gets a download URL valid for 60 seconds. File links have no passphrase yet.
+A file shared by a team member travels the same way, with its own identity. The browser encrypts the file and its name to it, sends the encrypted name to Pli and uploads the encrypted file straight to the object storage bucket in parts, through presigned URLs. Only the page holding the upload token Pli returned at creation can ask for those URLs or complete the upload; Pli keeps a hash of the token, not the token. Each click on Download uses one of 3 downloads and gets a download URL valid for 60 seconds. The page hands the link key to its Service Worker with `postMessage`, never in a URL, so a request that misses the Service Worker reaches the server without the key. File links have no passphrase yet.
 
 With a passphrase, the text is first encrypted with the passphrase (age's scrypt), then to the link key. The server stores only the outer layer. Reading needs both the link and the passphrase.
 

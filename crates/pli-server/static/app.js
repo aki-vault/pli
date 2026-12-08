@@ -8,6 +8,7 @@ import init, {
   passphrase_token,
   token_verifier,
   generate_password,
+  Encryptor,
 } from "./pkg/pli_crypto.js";
 
 const $ = (id) => document.getElementById(id);
@@ -17,11 +18,23 @@ const COPIED_FOR_MS = 1600;
 const copiedTimers = new Map();
 const messages = JSON.parse($("messages").textContent);
 const REFUSALS = { 403: "anonymous_closed", 413: "too_long", 429: "too_many_shares" };
-const MAX_FILE_BYTES = 500 * 1000 * 1000;
+const MAX_FILE_BYTES = 5 * 1024 * 1024 * 1024;
+const IN_MEMORY_MAX_BYTES = 500 * 1000 * 1000;
+const PART_BYTES = 16 * 1024 * 1024;
+const RETRY_FIRST_MS = 1000;
+const RETRY_MAX_MS = 30 * 1000;
+const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+const WORKER_PING_MS = 10 * 1000;
+const WORKER_START_MS = 30 * 1000;
+const UPLOAD_HEADER = "Pli-Upload";
+const WORKER_SCOPE = "/assets/";
 const REVOKE_AFTER_MS = 60 * 1000;
 const DUMP_NAME = /\.(sql|dump)(\.(tar|tgz|gz|bz2|xz|zst|zip|7z))*$|dump.*\.(zip|tar|tgz|gz|bz2|xz|zst|7z)$/i;
 
 class Refusal extends Error {}
+class Retry extends Error {}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const lockLanguage = () => {
   document.querySelector("header nav").hidden = true;
@@ -74,16 +87,73 @@ const shareText = async (form, secretKey, publicKey, query) => {
   return response.text();
 };
 
+const showUploadStatus = (message) => {
+  $("upload-status").textContent = message;
+  $("upload-status").hidden = false;
+};
+
+const request = async (url, init) => {
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => {
+    throw new Retry();
+  });
+  if (response.status >= 500) throw new Retry();
+  return response;
+};
+
+const withRetries = async (attempt) => {
+  for (let failures = 0; ; failures += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof Retry)) throw error;
+    }
+    showUploadStatus(messages.upload_retrying);
+    await sleep(Math.min(RETRY_FIRST_MS * 2 ** failures, RETRY_MAX_MS));
+  }
+};
+
+const sendPart = (id, token, number, body) =>
+  withRetries(async () => {
+    const signed = await request(`/api/files/${id}/parts/${number}`, { method: "POST", headers: { [UPLOAD_HEADER]: token } });
+    if (!signed.ok) throw new Error(`HTTP ${signed.status}`);
+    const stored = await request(await signed.text(), { method: "PUT", body });
+    if (!stored.ok) throw new Retry();
+  });
+
+const sendEncrypted = async (file, publicKey, id, token) => {
+  const encryptor = new Encryptor(publicKey);
+  let parts = 0;
+  try {
+    for (let offset = 0; offset < file.size || parts === 0; offset += PART_BYTES) {
+      const plaintext = new Uint8Array(await file.slice(offset, offset + PART_BYTES).arrayBuffer());
+      const last = offset + PART_BYTES >= file.size;
+      const ciphertext = last ? new Blob([encryptor.push(plaintext), encryptor.finish()]) : encryptor.push(plaintext);
+      parts += 1;
+      await sendPart(id, token, parts, ciphertext);
+      const percent = file.size ? Math.floor((Math.min(offset + PART_BYTES, file.size) / file.size) * 100) : 100;
+      showUploadStatus(messages.uploading.replace("{percent}", percent));
+    }
+  } finally {
+    encryptor.free();
+  }
+  return parts;
+};
+
 const shareFile = async (form, publicKey, query) => {
   const file = form.elements.file.files[0];
   if (file.size > MAX_FILE_BYTES) throw new Refusal(messages.file_too_large);
   const name = encrypt(publicKey, new TextEncoder().encode(file.name));
   const response = await fetch(`/api/files?${query}`, { method: "POST", body: name });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const { id, upload } = await response.json();
-  const ciphertext = encrypt(publicKey, new Uint8Array(await file.arrayBuffer()));
-  const stored = await fetch(upload, { method: "PUT", body: ciphertext });
-  if (!stored.ok) throw new Error(`HTTP ${stored.status}`);
+  const { id, token } = await response.json();
+  showUploadStatus(messages.uploading.replace("{percent}", 0));
+  const parts = await sendEncrypted(file, publicKey, id, token);
+  const completed = await withRetries(() =>
+    request(`/api/files/${id}/complete`, { method: "POST", headers: { [UPLOAD_HEADER]: token }, body: String(parts) }),
+  );
+  if (completed.status === 413) throw new Refusal(messages.file_too_large);
+  if (!completed.ok) throw new Error(`HTTP ${completed.status}`);
+  $("upload-status").hidden = true;
   return id;
 };
 
@@ -110,6 +180,7 @@ const share = async (event) => {
     lockLanguage();
     $("link").select();
   } catch (error) {
+    if (file) $("upload-status").hidden = true;
     showError(error instanceof Refusal ? error.message : messages[file ? "upload_failed" : "create_failed"]);
     button.disabled = false;
   }
@@ -185,6 +256,62 @@ const save = (bytes, name) => {
   setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
 };
 
+const activated = (worker) =>
+  new Promise((resolve, reject) => {
+    const settle = () => {
+      if (worker.state === "activated") resolve();
+      if (worker.state === "redundant") reject(new Error("service worker not installed"));
+    };
+    worker.addEventListener("statechange", settle);
+    settle();
+  });
+
+const streamingWorker = async () => {
+  if (!navigator.serviceWorker) return null;
+  try {
+    const registration = await navigator.serviceWorker.register("/assets/sw.js", { type: "module", scope: WORKER_SCOPE });
+    await registration.update();
+    const worker = registration.installing ?? registration.waiting ?? registration.active;
+    await activated(worker);
+    return worker;
+  } catch {
+    return null;
+  }
+};
+
+const streamToDisk = (worker, job) =>
+  new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    const frame = Object.assign(document.createElement("iframe"), { hidden: true });
+    const ping = setInterval(() => worker.postMessage({ ping: true }), WORKER_PING_MS);
+    let unanswered;
+    const finish = (outcome) => {
+      clearInterval(ping);
+      clearTimeout(unanswered);
+      setTimeout(() => frame.remove(), REVOKE_AFTER_MS);
+      if (outcome === "done") resolve();
+      else reject(new Error(outcome));
+    };
+    channel.port1.onmessage = ({ data }) => {
+      if (data === "ready") {
+        frame.src = `${WORKER_SCOPE}dl/${job.token}`;
+        document.body.append(frame);
+        unanswered = setTimeout(() => finish("unanswered"), WORKER_START_MS);
+      } else if (data === "started") {
+        clearTimeout(unanswered);
+      } else {
+        finish(data);
+      }
+    };
+    worker.postMessage(job, [channel.port2]);
+  });
+
+const decryptInMemory = async (key, url, name) => {
+  const stored = await fetch(url);
+  if (!stored.ok) throw new Error(`HTTP ${stored.status}`);
+  save(decrypt(key, new Uint8Array(await stored.arrayBuffer())), name);
+};
+
 const download = async () => {
   const { key } = linkFragment();
   const id = location.pathname.split("/").pop();
@@ -196,6 +323,11 @@ const download = async () => {
       showError(messages.damaged_link);
       return;
     }
+    const worker = await streamingWorker();
+    if (!worker && Number(button.dataset.size) > IN_MEMORY_MAX_BYTES) {
+      showError(messages.browser_unsupported);
+      return;
+    }
     const response = await fetch(`/api/files/${encodeURIComponent(id)}/download`, { method: "POST" });
     if (response.status === 404) {
       $("reveal").hidden = true;
@@ -204,11 +336,15 @@ const download = async () => {
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const { url, name, left } = await response.json();
-    const stored = await fetch(url);
-    if (!stored.ok) throw new Error(`HTTP ${stored.status}`);
-    const plaintext = decrypt(key, new Uint8Array(await stored.arrayBuffer()));
-    save(plaintext, new TextDecoder().decode(decrypt(key, fromHex(name))));
+    const filename = new TextDecoder().decode(decrypt(key, fromHex(name)));
     $("error").hidden = true;
+    if (worker) {
+      $("download-status").textContent = messages.downloading;
+      $("download-status").hidden = false;
+      await streamToDisk(worker, { token: crypto.randomUUID(), url, key, name: filename });
+    } else {
+      await decryptInMemory(key, url, filename);
+    }
     $("download-status").textContent = messages.downloaded.replace("{left}", left);
     $("download-status").hidden = false;
     button.disabled = left === 0;

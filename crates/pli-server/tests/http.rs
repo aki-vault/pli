@@ -630,3 +630,14 @@ async fn the_anonymous_text_size_follows_the_configuration() {
 
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn assets_are_checked_again_so_a_new_release_never_mixes_with_a_cached_one() {
+    let server = Server::start();
+    std::fs::write(server.dir.path().join("app.js"), "export {};").unwrap();
+
+    let (status, headers, _) = server.send(Method::GET, "/assets/app.js", b"").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["cache-control"], "no-cache");
+}

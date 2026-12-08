@@ -87,7 +87,9 @@ The URL follows [lettre's format](https://docs.rs/lettre/latest/lettre/transport
 
 ### Files
 
-Setting `PLI_S3_ENDPOINT` lets team members share files. The browser encrypts the file and its name, then uploads the ciphertext straight to the bucket through a presigned URL: the file never passes through Pli. A file link allows 3 downloads until it expires. Each click on Download uses one, and the server answers with a download URL valid for 60 seconds. Once the last URL has lapsed, or the link has expired, the purge deletes the object.
+Setting `PLI_S3_ENDPOINT` lets team members share files of up to 5 GB. The browser encrypts the file and its name, then uploads the ciphertext straight to the bucket as a multipart upload, one 16 MiB part at a time through presigned URLs: the file never passes through Pli. If the connection drops, the page retries the part it was sending and carries on, as long as it stays open. Pli then checks the parts and their total size with the bucket before completing the upload, and refuses anything over 5 GB.
+
+A file link allows 3 downloads until it expires. Each click on Download uses one, and the server answers with a download URL valid for 60 seconds. A Service Worker decrypts the download as it arrives and hands it to the browser as an ordinary file, so memory stays flat whatever the size; the page must stay open until it ends. Without a Service Worker (some private windows, older browsers), the page decrypts in memory up to 500 MB and points to a recent browser or `pli get` beyond that. Once the last URL has lapsed, or the link has expired, the purge deletes the object, or abandons an upload that never finished.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -102,19 +104,17 @@ The bucket needs:
 - credentials that can read, write and delete in this bucket and nowhere else;
 - versioning off, or a deleted file survives as an old version;
 - a CORS rule that lets `PLI_PUBLIC_URL` send `GET` and `PUT`;
-- a lifecycle rule that deletes objects after 8 days, as a safety net behind the purge (the longest expiry is a week).
+- a lifecycle rule that deletes objects and abandons unfinished multipart uploads after 8 days, as a safety net behind the purge (the longest expiry is a week).
 
 ```json
 {"CORSRules": [{"AllowedOrigins": ["https://vault.example.com"], "AllowedMethods": ["GET", "PUT"], "AllowedHeaders": ["*"], "MaxAgeSeconds": 3600}]}
 ```
 
 ```json
-{"Rules": [{"ID": "pli-safety-net", "Status": "Enabled", "Filter": {"Prefix": ""}, "Expiration": {"Days": 8}}]}
+{"Rules": [{"ID": "pli-safety-net", "Status": "Enabled", "Filter": {"Prefix": ""}, "Expiration": {"Days": 8}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 8}}]}
 ```
 
 Apply them with `aws s3api put-bucket-cors` and `aws s3api put-bucket-lifecycle-configuration`, pointing `--endpoint-url` at your provider. Pli adds the endpoint's origin to its `connect-src` policy on its own.
-
-The browser encrypts the whole file in memory, so uploads stop at 500 MB for now.
 
 For local work, [SeaweedFS](https://github.com/seaweedfs/seaweedfs) checks signatures and answers CORS for any origin:
 

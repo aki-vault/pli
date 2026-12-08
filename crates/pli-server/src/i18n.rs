@@ -98,6 +98,10 @@ pub struct ScriptMessages {
     pub downloaded: &'static str,
     pub download_failed: &'static str,
     pub file_not_found: &'static str,
+    pub uploading: &'static str,
+    pub upload_retrying: &'static str,
+    pub downloading: &'static str,
+    pub browser_unsupported: &'static str,
 }
 
 impl Language {

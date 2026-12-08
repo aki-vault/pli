@@ -1,7 +1,56 @@
+use futures::{StreamExt, TryStreamExt};
+use std::io;
+use std::str::FromStr;
+use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
+use wasm_streams::{ReadableStream, readable::sys};
 
-fn js_err(e: crate::Error) -> JsError {
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
+fn js_err(e: impl std::fmt::Display) -> JsError {
     JsError::new(&e.to_string())
+}
+
+#[wasm_bindgen]
+pub struct Encryptor(crate::StreamEncryptor);
+
+#[wasm_bindgen]
+impl Encryptor {
+    #[wasm_bindgen(constructor)]
+    pub fn new(recipient: &str) -> Result<Encryptor, JsError> {
+        crate::StreamEncryptor::new(recipient)
+            .map(Encryptor)
+            .map_err(js_err)
+    }
+
+    pub fn push(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, JsError> {
+        self.0.push(plaintext).map_err(js_err)
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<u8>, JsError> {
+        self.0.finish().map_err(js_err)
+    }
+}
+
+#[wasm_bindgen]
+pub async fn decrypt_stream(
+    identity: String,
+    ciphertext: sys::ReadableStream,
+) -> Result<sys::ReadableStream, JsError> {
+    let identity = age::pq::Identity::from_str(identity.trim()).map_err(js_err)?;
+    let input = ReadableStream::from_raw(ciphertext)
+        .into_stream()
+        .map(|chunk| {
+            chunk
+                .map(|value| value.unchecked_into::<js_sys::Uint8Array>().to_vec())
+                .map_err(|e| io::Error::other(format!("{e:?}")))
+        })
+        .into_async_read();
+    let decryptor = age::Decryptor::new_async(input).await.map_err(js_err)?;
+    let plaintext = decryptor
+        .decrypt_async(std::iter::once(&identity as &dyn age::Identity))
+        .map_err(js_err)?;
+    Ok(ReadableStream::from_async_read(plaintext, STREAM_CHUNK_BYTES).into_raw())
 }
 
 #[wasm_bindgen]

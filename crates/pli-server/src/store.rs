@@ -12,6 +12,7 @@ const OUTCOME_EXPIRED: &str = "expired";
 const JOURNAL_SECONDS: i64 = 90 * 86_400;
 const NOTICE_COLUMNS: &str = "email, COALESCE(label, id), language, created_at, outcome_at";
 pub(crate) const FILE_DOWNLOADS: i64 = 3;
+const UPLOADS_SCHEMA: i64 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareStatus {
@@ -56,6 +57,11 @@ pub(crate) struct Download {
     pub(crate) name: Vec<u8>,
     pub(crate) left: i64,
     pub(crate) notice: Option<Notice>,
+}
+
+pub(crate) enum Upload {
+    Pending(String),
+    Finished,
 }
 
 pub(crate) enum Reveal {
@@ -117,6 +123,17 @@ impl Store {
                  released_until INTEGER NOT NULL
              ) STRICT;",
         )?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version < UPLOADS_SCHEMA {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch(
+                "ALTER TABLE files ADD COLUMN upload_id TEXT;
+                 ALTER TABLE files ADD COLUMN upload_verifier TEXT;
+                 ALTER TABLE files ADD COLUMN size INTEGER;",
+            )?;
+            migration.pragma_update(None, "user_version", UPLOADS_SCHEMA)?;
+            migration.commit()?;
+        }
         Ok(Store {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -149,24 +166,65 @@ impl Store {
         transaction.commit()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_file(
         &self,
         id: &str,
         name: &[u8],
+        upload_id: &str,
+        upload_verifier: &str,
         now: i64,
         expires_at: i64,
-        released_until: i64,
         entry: &Entry,
     ) -> rusqlite::Result<()> {
         let conn = self.conn();
         let transaction = conn.unchecked_transaction()?;
         transaction.execute(
-            "INSERT INTO files (id, name, expires_at, downloads_left, released_until)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, name, expires_at, FILE_DOWNLOADS, released_until],
+            "INSERT INTO files
+                 (id, name, expires_at, downloads_left, released_until, upload_id, upload_verifier)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                name,
+                expires_at,
+                FILE_DOWNLOADS,
+                now,
+                upload_id,
+                upload_verifier
+            ],
         )?;
         journal(&transaction, id, now, expires_at, entry)?;
         transaction.commit()
+    }
+
+    pub(crate) fn upload(
+        &self,
+        id: &str,
+        upload_verifier: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<Upload>> {
+        let upload_id: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT upload_id FROM files
+                 WHERE id = ?1 AND upload_verifier = ?2
+                   AND downloads_left > 0 AND expires_at > ?3",
+                params![id, upload_verifier, now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(upload_id.map(|upload_id| match upload_id {
+            Some(upload_id) => Upload::Pending(upload_id),
+            None => Upload::Finished,
+        }))
+    }
+
+    pub(crate) fn finish_upload(&self, id: &str, size: i64) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "UPDATE files SET upload_id = NULL, size = ?2 WHERE id = ?1",
+            params![id, size],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn take_download(
@@ -180,7 +238,7 @@ impl Store {
         let taken: Option<(Vec<u8>, i64)> = transaction
             .query_row(
                 "UPDATE files SET downloads_left = downloads_left - 1, released_until = ?3
-                 WHERE id = ?1 AND downloads_left > 0 AND expires_at > ?2
+                 WHERE id = ?1 AND downloads_left > 0 AND expires_at > ?2 AND upload_id IS NULL
                  RETURNING name, downloads_left",
                 params![id, now, released_until],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -266,22 +324,22 @@ impl Store {
         )
     }
 
-    pub(crate) fn is_file(&self, id: &str) -> rusqlite::Result<bool> {
-        self.conn().query_row(
-            "SELECT EXISTS (SELECT 1 FROM files WHERE id = ?1)",
-            params![id],
-            |row| row.get(0),
-        )
+    pub(crate) fn file_size(&self, id: &str) -> rusqlite::Result<Option<Option<i64>>> {
+        self.conn()
+            .query_row("SELECT size FROM files WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()
     }
 
-    pub(crate) fn stale_files(&self, now: i64) -> rusqlite::Result<Vec<String>> {
+    pub(crate) fn stale_files(&self, now: i64) -> rusqlite::Result<Vec<(String, Option<String>)>> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT id FROM files
+            "SELECT id, upload_id FROM files
              WHERE released_until <= ?1 AND (downloads_left = 0 OR expires_at <= ?1)",
         )?;
         statement
-            .query_map(params![now], |row| row.get(0))?
+            .query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()
     }
 
