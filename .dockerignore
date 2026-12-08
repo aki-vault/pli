@@ -1,0 +1,8 @@
+.git
+.claude
+.gstack
+.scratch
+target
+crates/pli-server/static/pkg
+*.db
+*.db-journal

@@ -1,0 +1,339 @@
+use crate::Language;
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_FAILURES: i64 = 5;
+const OUTCOME_READ: &str = "read";
+const OUTCOME_DESTROYED: &str = "destroyed";
+const OUTCOME_EXPIRED: &str = "expired";
+const JOURNAL_SECONDS: i64 = 90 * 86_400;
+const NOTICE_COLUMNS: &str = "email, COALESCE(label, id), language, created_at, outcome_at";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareStatus {
+    Waiting,
+    Read,
+    Expired,
+    Destroyed,
+}
+
+#[derive(Debug)]
+pub struct Share {
+    pub id: String,
+    pub label: Option<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: ShareStatus,
+    pub changed_at: Option<i64>,
+}
+
+pub struct Entry<'a> {
+    pub owner: &'a str,
+    pub email: Option<&'a str>,
+    pub label: Option<&'a str>,
+    pub language: Language,
+}
+
+pub(crate) struct Member {
+    pub(crate) subject: String,
+    pub(crate) email: Option<String>,
+    pub(crate) admin: bool,
+}
+
+pub(crate) struct Notice {
+    pub(crate) email: String,
+    pub(crate) name: String,
+    pub(crate) language: Language,
+    pub(crate) created_at: i64,
+    pub(crate) at: i64,
+}
+
+pub(crate) enum Reveal {
+    Released(Vec<u8>, Option<Notice>),
+    Missing,
+    Refused,
+    Destroyed(Option<Notice>),
+}
+
+#[derive(Clone)]
+pub struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is set before 1970")
+        .as_secs() as i64
+}
+
+impl Store {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA secure_delete = ON;
+             PRAGMA journal_mode = MEMORY;
+             CREATE TABLE IF NOT EXISTS secrets (
+                 id TEXT PRIMARY KEY,
+                 ciphertext BLOB NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 verifier TEXT,
+                 failures INTEGER NOT NULL DEFAULT 0
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS sessions (
+                 verifier TEXT PRIMARY KEY,
+                 subject TEXT NOT NULL,
+                 email TEXT,
+                 admin INTEGER NOT NULL DEFAULT 0,
+                 expires_at INTEGER NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS shares (
+                 id TEXT PRIMARY KEY,
+                 owner TEXT NOT NULL,
+                 email TEXT,
+                 label TEXT,
+                 language TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 outcome TEXT CHECK (outcome IN ('read', 'destroyed', 'expired')),
+                 outcome_at INTEGER
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS shares_by_owner ON shares (owner, created_at);",
+        )?;
+        Ok(Store {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn insert(
+        &self,
+        id: &str,
+        ciphertext: &[u8],
+        now: i64,
+        expires_at: i64,
+        verifier: Option<&str>,
+        entry: Option<&Entry>,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO secrets (id, ciphertext, expires_at, verifier) VALUES (?1, ?2, ?3, ?4)",
+            params![id, ciphertext, expires_at, verifier],
+        )?;
+        if let Some(entry) = entry {
+            transaction.execute(
+                "INSERT INTO shares (id, owner, email, label, language, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    id,
+                    entry.owner,
+                    entry.email,
+                    entry.label,
+                    entry.language.code(),
+                    now,
+                    expires_at
+                ],
+            )?;
+        }
+        transaction.commit()
+    }
+
+    pub(crate) fn take(
+        &self,
+        id: &str,
+        now: i64,
+        verifier: Option<&str>,
+    ) -> rusqlite::Result<Reveal> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        let released = transaction
+            .query_row(
+                "DELETE FROM secrets WHERE id = ?1 AND expires_at > ?2
+                 AND (verifier IS NULL OR verifier = ?3) RETURNING ciphertext",
+                params![id, now, verifier],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(ciphertext) = released {
+            let notice = record_outcome(&transaction, id, OUTCOME_READ, now)?;
+            transaction.commit()?;
+            return Ok(Reveal::Released(ciphertext, notice));
+        }
+        let failures: Option<i64> = transaction
+            .query_row(
+                "UPDATE secrets SET failures = failures + 1 WHERE id = ?1 AND expires_at > ?2
+                 RETURNING failures",
+                params![id, now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let reveal = match failures {
+            None => Reveal::Missing,
+            Some(n) if n >= MAX_FAILURES => {
+                transaction.execute("DELETE FROM secrets WHERE id = ?1", params![id])?;
+                Reveal::Destroyed(record_outcome(&transaction, id, OUTCOME_DESTROYED, now)?)
+            }
+            Some(_) => Reveal::Refused,
+        };
+        transaction.commit()?;
+        Ok(reveal)
+    }
+
+    pub(crate) fn remove(&self, id: &str, now: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        let removed = transaction.execute("DELETE FROM secrets WHERE id = ?1", params![id])? > 0;
+        if removed {
+            record_outcome(&transaction, id, OUTCOME_DESTROYED, now)?;
+        }
+        transaction.commit()?;
+        Ok(removed)
+    }
+
+    pub(crate) fn is_anonymous(&self, id: &str) -> rusqlite::Result<bool> {
+        self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM secrets WHERE id = ?1)
+             AND NOT EXISTS (SELECT 1 FROM shares WHERE id = ?1)",
+            params![id],
+            |row| row.get(0),
+        )
+    }
+
+    pub(crate) fn purge_expired(&self, now: i64) -> rusqlite::Result<(usize, Vec<Notice>)> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])?;
+        transaction.execute(
+            "DELETE FROM shares WHERE created_at <= ?1",
+            params![now - JOURNAL_SECONDS],
+        )?;
+        let unread = transaction
+            .prepare(&format!(
+                "UPDATE shares SET outcome = '{OUTCOME_EXPIRED}', outcome_at = expires_at
+                 WHERE outcome IS NULL AND expires_at <= ?1 RETURNING {NOTICE_COLUMNS}"
+            ))?
+            .query_map(params![now], notice)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let secrets =
+            transaction.execute("DELETE FROM secrets WHERE expires_at <= ?1", params![now])?;
+        transaction.commit()?;
+        Ok((secrets, unread.into_iter().flatten().collect()))
+    }
+
+    pub fn shares(&self, owner: &str, now: i64) -> rusqlite::Result<Vec<Share>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT id, label, created_at, expires_at, outcome, outcome_at FROM shares
+             WHERE owner = ?1 ORDER BY created_at DESC, id",
+        )?;
+        statement
+            .query_map(params![owner], |row| {
+                let expires_at: i64 = row.get(3)?;
+                let outcome: Option<String> = row.get(4)?;
+                let status = match outcome.as_deref() {
+                    Some(OUTCOME_READ) => ShareStatus::Read,
+                    Some(OUTCOME_EXPIRED) => ShareStatus::Expired,
+                    Some(_) => ShareStatus::Destroyed,
+                    None if expires_at <= now => ShareStatus::Expired,
+                    None => ShareStatus::Waiting,
+                };
+                Ok(Share {
+                    id: row.get(0)?,
+                    label: row.get(1)?,
+                    created_at: row.get(2)?,
+                    expires_at,
+                    status,
+                    changed_at: row.get(5)?,
+                })
+            })?
+            .collect()
+    }
+
+    pub(crate) fn open_session(
+        &self,
+        verifier: &str,
+        member: &Member,
+        expires_at: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO sessions (verifier, subject, email, admin, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                verifier,
+                member.subject,
+                member.email,
+                member.admin,
+                expires_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn session(&self, verifier: &str, now: i64) -> rusqlite::Result<Option<Member>> {
+        self.conn()
+            .query_row(
+                "SELECT subject, email, admin FROM sessions WHERE verifier = ?1 AND expires_at > ?2",
+                params![verifier, now],
+                |row| {
+                    Ok(Member {
+                        subject: row.get(0)?,
+                        email: row.get(1)?,
+                        admin: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    pub(crate) fn close_session(&self, verifier: &str) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "DELETE FROM sessions WHERE verifier = ?1",
+            params![verifier],
+        )?;
+        Ok(())
+    }
+}
+
+fn record_outcome(
+    conn: &Connection,
+    id: &str,
+    outcome: &str,
+    now: i64,
+) -> rusqlite::Result<Option<Notice>> {
+    let notice = conn
+        .query_row(
+            &format!(
+                "UPDATE shares SET outcome = ?2, outcome_at = ?3 WHERE id = ?1
+                 RETURNING {NOTICE_COLUMNS}"
+            ),
+            params![id, outcome, now],
+            notice,
+        )
+        .optional()?;
+    Ok(notice.flatten())
+}
+
+fn notice(row: &Row) -> rusqlite::Result<Option<Notice>> {
+    let Some(email) = row.get(0)? else {
+        return Ok(None);
+    };
+    let language: String = row.get(2)?;
+    Ok(Some(Notice {
+        email,
+        name: row.get(1)?,
+        language: language.parse().map_err(|e: String| {
+            rusqlite::Error::FromSqlConversionFailure(2, Type::Text, e.into())
+        })?,
+        created_at: row.get(3)?,
+        at: row.get(4)?,
+    }))
+}

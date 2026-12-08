@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ t.my_shares }}</h1>
+{% if shares.is_empty() %}
+<p class="note">{{ t.no_shares }}</p>
+{% else %}
+<table>
+  <thead>
+    <tr>
+      <th scope="col">{{ t.share_id }}</th>
+      <th scope="col">{{ t.label }}</th>
+      <th scope="col">{{ t.created }}</th>
+      <th scope="col">{{ t.expires }}</th>
+      <th scope="col">{{ t.status }}</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for share in shares %}
+    <tr>
+      <td><code>{{ share.id }}</code></td>
+      <td>{% if let Some(label) = share.label %}{{ label }}{% endif %}</td>
+      <td>{{ share.created }}</td>
+      <td>{{ share.expires }}</td>
+      <td>{{ share.status }}{% if let Some(changed) = share.changed %}<br><span class="note">{{ changed }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if admin %}
+<form id="delete">
+  <label for="delete-id">{{ t.delete_label }}</label>
+  <input id="delete-id" name="id" required autocomplete="off" spellcheck="false">
+  <button type="submit">{{ t.delete }}</button>
+  <p id="delete-result" class="note" role="status" hidden></p>
+</form>
+{% endif %}
+{% endblock %}

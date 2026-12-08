@@ -1,0 +1,181 @@
+# Pli
+
+Pli sends a secret (a password, a `.env` file, an API key) through a link that works once. The browser encrypts the text with [age](https://age-encryption.org) before it leaves the page. The server stores the ciphertext and never receives the key: it sits in the link fragment (`/s/<id>#<key>`), which browsers do not send.
+
+Anyone can create a link, within limits. Team members log in through OpenID Connect to get longer expirations, labels, read receipts by mail and a list of their shares.
+
+Everything Pli encrypts can be decrypted with the standard `age` tool, without Pli. See [Reading a secret without a browser](#reading-a-secret-without-a-browser).
+
+What the server can and cannot see is in [SECURITY.md](SECURITY.md).
+
+## Build
+
+You need Rust (stable), the `wasm32-unknown-unknown` target and [wasm-pack](https://rustwasm.github.io/wasm-pack/).
+
+```sh
+rustup target add wasm32-unknown-unknown
+make wasm
+cargo build --release -p pli-server
+```
+
+`make wasm` writes the encryption module to `crates/pli-server/static/pkg`. The server needs the whole `static` folder at run time: copy it next to the binary and point `PLI_ASSETS` at it.
+
+For local work, `make run` builds the module and starts the server on `http://127.0.0.1:3000`. `make ci` runs formatting, clippy and the tests.
+
+The `Dockerfile` builds both into one image. It listens on `0.0.0.0:3000` and keeps its database in `/data/pli.db`, so mount a volume there:
+
+```sh
+docker build -t pli .
+docker run -p 3000:3000 -v pli:/data -e PLI_ABUSE_CONTACT=abuse@example.com pli
+```
+
+## Configuration
+
+All settings are environment variables. A blank value counts as unset. The server checks them at start and refuses to run when a required variable is missing, or when one is set without the variable it depends on. The error names the variable. Malformed values are refused too.
+
+### Core
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLI_ADDRESS` | `127.0.0.1:3000` | Address and port the public listener binds to. |
+| `PLI_DATABASE` | `pli.db` | Path of the SQLite database. Created on first start. |
+| `PLI_ASSETS` | the `static` folder of the source tree | Folder served under `/assets`, with the built `pkg`. |
+| `PLI_NAME` | `Pli` | Name shown in the page title and the header. |
+| `PLI_DEFAULT_LANGUAGE` | `fr` | `fr` or `en`. Used when the browser asks for neither. |
+| `PLI_PUBLIC_URL` | none | Public base URL, without a trailing slash, such as `https://vault.example.com`. Required with OIDC. |
+
+### Anonymous sharing
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLI_ANONYMOUS` | `on` | `off` refuses anonymous shares (403). Team members are not affected. |
+| `PLI_ABUSE_CONTACT` | none | Address shown in the footer of every page. Required while `PLI_ANONYMOUS` is `on`. |
+| `PLI_ANONYMOUS_PER_HOUR` | `20` | Anonymous shares one address may create per sliding hour. Beyond that: 429. |
+| `PLI_ANONYMOUS_TEXT_BYTES` | `10240` | Largest anonymous text, in bytes. The server only sees ciphertext, so it allows 2 KiB more for the age envelope. Beyond that: 413. |
+| `PLI_CLIENT_IP_HEADER` | none | Header your reverse proxy sets with the client address, such as `x-forwarded-for`. Without it, every client is counted under the proxy's address. |
+
+The per-address quota reads the last value of `PLI_CLIENT_IP_HEADER`, the one your proxy appended. Values on the left come from the client and can be forged. This holds only if:
+
+- the server cannot be reached except through that proxy, otherwise anyone can set the header;
+- there is a single proxy in front, because behind two proxies the last value is the inner proxy's address and every client shares one quota.
+
+IPv6 clients are counted per `/64`. The counter lives in memory: it resets on restart and is not shared between instances.
+
+### Team login (OIDC)
+
+Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anonymous only and `/auth/*` and `/shares` do not exist.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLI_OIDC_ISSUER` | none | Issuer URL, used for discovery. |
+| `PLI_OIDC_CLIENT_ID` | none | Required with the issuer. |
+| `PLI_OIDC_CLIENT_SECRET` | none | Leave unset for a public client. |
+| `PLI_OIDC_GROUP` | none | Required with the issuer. Only accounts in this group are team members; anyone else stays anonymous. |
+| `PLI_OIDC_ADMIN_GROUP` | none | Members of this group can delete any share by its id from the "My shares" page. |
+
+Register `PLI_PUBLIC_URL` followed by `/auth/callback` as the redirect URI. Pli asks for the `openid`, `profile` and `email` scopes and reads group membership from a `groups` claim in the userinfo response. That claim name cannot be changed yet. Session cookies are marked `Secure` when `PLI_PUBLIC_URL` starts with `https://`.
+
+### Mail
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLI_SMTP_URL` | none | Turns on read receipts and expiry notices. |
+| `PLI_MAIL_FROM` | none | Sender address, such as `Pli <pli@example.com>`. Required with `PLI_SMTP_URL`. |
+
+The URL follows [lettre's format](https://docs.rs/lettre/latest/lettre/transport/smtp/struct.AsyncSmtpTransport.html#method.from_url): `smtps://user:pass@host` for SMTP over TLS, `smtp://user:pass@host:587?tls=required` for STARTTLS. A plain `smtp://host:587` sends everything unencrypted, which is fine only for a relay on the same private network. Mails go to the address in the member's userinfo and never contain the secret or its link.
+
+### Monitoring
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PLI_METRICS_ADDRESS` | none | Opens a second listener, such as `0.0.0.0:9100`, that serves Prometheus counters on `GET /metrics`. Keep it off the public network. |
+| `PLI_SENTRY_DSN` | none | Sends errors and panics to Sentry. Without it nothing is sent, even if `SENTRY_DSN` is set. |
+
+Counters: `pli_secrets_created_total{origin="team"|"anonymous"}`, `pli_secrets_read_total`, `pli_secrets_expired_total`, `pli_anonymous_bytes_total`. They reset on restart.
+
+## Example deployment
+
+One server, the binary in `/opt/pli`, nginx in front with TLS. Pli has no backup and needs none: losing the database loses the shares still waiting (a week at most) and the journal. Keep `/var/lib/pli` out of backups and snapshots, or a copy of the ciphertext outlives its deletion.
+
+`/etc/pli.env`:
+
+```sh
+PLI_ADDRESS=127.0.0.1:3000
+PLI_DATABASE=/var/lib/pli/pli.db
+PLI_ASSETS=/opt/pli/static
+PLI_NAME=Example Vault
+PLI_DEFAULT_LANGUAGE=en
+PLI_PUBLIC_URL=https://vault.example.com
+PLI_ABUSE_CONTACT=abuse@example.com
+PLI_CLIENT_IP_HEADER=x-forwarded-for
+PLI_OIDC_ISSUER=https://id.example.com/application/o/pli/
+PLI_OIDC_CLIENT_ID=pli
+PLI_OIDC_CLIENT_SECRET=change-me
+PLI_OIDC_GROUP=pli-team
+PLI_OIDC_ADMIN_GROUP=pli-admins
+PLI_SMTP_URL=smtps://pli:change-me@smtp.example.com
+PLI_MAIL_FROM=Example Vault <vault@example.com>
+PLI_METRICS_ADDRESS=127.0.0.1:9100
+```
+
+`/etc/systemd/system/pli.service`:
+
+```ini
+[Unit]
+Description=Pli
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/pli.env
+ExecStart=/opt/pli/pli-server
+DynamicUser=yes
+StateDirectory=pli
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+nginx, inside the `server` block for `vault.example.com`:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+Pli sets its own security headers (CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on pages and API). The proxy does not need to add them.
+
+## Reading a secret without a browser
+
+A link looks like `https://vault.example.com/s/<id>#<key>`, or `#p.<key>` when a passphrase protects it. Put the key (the part after `#`, or after `#p.`) in a file:
+
+```sh
+printf '%s' 'AGE-SECRET-KEY-PQ-1...' > key.txt
+```
+
+Reading a secret destroys it on the server, so keep the downloaded file until you have decrypted it.
+
+Without a passphrase:
+
+```sh
+curl -X POST https://vault.example.com/api/secrets/<id>/reveal -o secret.age
+age -d -i key.txt secret.age
+```
+
+With a passphrase, the server first checks a token derived from the key and the passphrase (HMAC-SHA256), then you decrypt two layers: the link key, then the passphrase. The second `age` asks for the passphrase on the terminal.
+
+```sh
+PASSPHRASE='the passphrase'
+curl -X POST https://vault.example.com/api/secrets/<id>/reveal -o secret.age \
+  --data "$(printf '%s' "$PASSPHRASE" | openssl dgst -sha256 -hmac "$(cat key.txt)" -r | cut -d' ' -f1)"
+age -d -i key.txt secret.age | age -d
+```
+
+In a script, `age -d -j batchpass` reads the passphrase from the `AGE_PASSPHRASE` variable instead of the terminal. A wrong passphrase gets a 403 and the secret stays. The fifth wrong one destroys it (410). Pli uses post-quantum age keys (`AGE-SECRET-KEY-PQ-1...`): you need an `age` release that supports them. These commands were checked with age 1.4.
+
+## License
+
+MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.

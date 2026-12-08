@@ -1,0 +1,103 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+header button {
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+}
+
+header button[aria-pressed="true"] {
+  font-weight: 700;
+}
+
+header > a {
+  font-weight: 700;
+  font-size: 1.25rem;
+  text-decoration: none;
+  color: inherit;
+}
+
+label,
+legend {
+  display: block;
+  font-weight: 600;
+  margin-block: 1rem 0.25rem;
+}
+
+fieldset label,
+label.option {
+  display: inline-block;
+  font-weight: 400;
+  margin-inline-end: 1rem;
+}
+
+fieldset {
+  border: 0;
+  padding: 0;
+}
+
+textarea,
+input[readonly],
+input[type="password"] {
+  box-sizing: border-box;
+  width: 100%;
+  font: 0.95rem ui-monospace, monospace;
+  padding: 0.5rem;
+}
+
+button {
+  font: inherit;
+  margin-block: 1rem;
+  padding: 0.5rem 1rem;
+}
+
+.note {
+  font-size: 0.9rem;
+  opacity: 0.8;
+}
+
+#error {
+  color: #c62828;
+  font-weight: 600;
+}
+
+.account {
+  margin: 0;
+}
+
+.account a {
+  margin-inline-start: 0.75rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+th,
+td {
+  text-align: start;
+  vertical-align: top;
+  padding: 0.4rem 0.5rem 0.4rem 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+td code {
+  word-break: break-all;
+}

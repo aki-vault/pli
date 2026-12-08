@@ -1,0 +1,669 @@
+mod auth;
+mod i18n;
+mod limit;
+mod mail;
+mod metrics;
+mod report;
+mod store;
+
+use askama::Template;
+use askama_web::WebTemplate;
+use axum::Extension;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, COOKIE, LOCATION, REFERRER_POLICY,
+    SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use serde::Deserialize;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use auth::{AuthError, CALLBACK_PATH};
+pub use auth::{Oidc, OidcConfig};
+pub use i18n::Language;
+use i18n::Messages;
+use limit::RateLimit;
+pub use mail::Mailer;
+use mail::Receipt;
+pub use metrics::{Metrics, metrics_app};
+pub use report::{report, sentry_options};
+pub use store::{Entry, ShareStatus, Store, now};
+use store::{Member, Notice, Reveal, Share};
+
+const AGE_HEADER: &[u8] = b"age-encryption.org/v1\n";
+const ID_BYTES: usize = 16;
+const SESSION_BYTES: usize = 32;
+const VERIFIER_HEADER: &str = "pli-verifier";
+const SHA256_HEX_LEN: usize = 64;
+const SESSION_COOKIE: &str = "pli_session";
+const LOGIN_COOKIE: &str = "pli_login";
+const FETCH_SITE_HEADER: &str = "sec-fetch-site";
+const AUTH_PATH: &str = "/auth";
+const LOGIN_PATH: &str = "/auth/login";
+const SESSION_SECONDS: i64 = 12 * 3_600;
+const LOGIN_SECONDS: i64 = 600;
+const LABEL_MAX_CHARS: usize = 200;
+const ANONYMOUS_TEXT_BYTES: usize = 10 * 1_024;
+const ANONYMOUS_PER_HOUR: usize = 20;
+const AGE_ENVELOPE_BYTES: usize = 2 * 1_024;
+const IPV6_NETWORK_SEGMENTS: usize = 4;
+const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+    style-src 'self'; connect-src 'self'; base-uri 'none'; \
+    form-action 'none'; frame-ancestors 'none'";
+
+#[derive(Template, WebTemplate)]
+#[template(path = "index.html")]
+struct IndexPage {
+    name: String,
+    lang: Language,
+    t: &'static Messages,
+    login: bool,
+    member: bool,
+    abuse: Option<String>,
+    open: bool,
+}
+
+#[derive(Template, WebTemplate)]
+#[template(path = "secret.html")]
+struct SecretPage {
+    name: String,
+    lang: Language,
+    t: &'static Messages,
+    login: bool,
+    member: bool,
+    abuse: Option<String>,
+    anonymous: bool,
+}
+
+#[derive(Template, WebTemplate)]
+#[template(path = "shares.html")]
+struct SharesPage {
+    name: String,
+    lang: Language,
+    t: &'static Messages,
+    login: bool,
+    member: bool,
+    abuse: Option<String>,
+    admin: bool,
+    shares: Vec<ShareRow>,
+}
+
+struct ShareRow {
+    id: String,
+    label: Option<String>,
+    created: String,
+    expires: String,
+    status: &'static str,
+    changed: Option<String>,
+}
+
+impl ShareRow {
+    fn new(share: Share, t: &Messages) -> Self {
+        let status = match share.status {
+            ShareStatus::Waiting => t.waiting,
+            ShareStatus::Read => t.read,
+            ShareStatus::Expired => t.expired,
+            ShareStatus::Destroyed => t.destroyed,
+        };
+        ShareRow {
+            id: share.id,
+            label: share.label,
+            created: utc(share.created_at),
+            expires: utc(share.expires_at),
+            status,
+            changed: share.changed_at.map(utc),
+        }
+    }
+}
+
+pub(crate) fn utc(timestamp: i64) -> String {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|time| time.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+enum Expiry {
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "1d")]
+    Day,
+    #[serde(rename = "1w")]
+    Week,
+}
+
+impl Expiry {
+    fn seconds(self) -> i64 {
+        match self {
+            Expiry::Hour => 3_600,
+            Expiry::Day => 86_400,
+            Expiry::Week => 604_800,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateParams {
+    expires: Expiry,
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Callback {
+    code: Option<String>,
+    state: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct Site {
+    pub name: String,
+    pub default_language: Language,
+}
+
+impl Default for Site {
+    fn default() -> Self {
+        Site {
+            name: "Pli".to_string(),
+            default_language: Language::Fr,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Anonymous {
+    pub enabled: bool,
+    pub client_ip_header: Option<String>,
+    pub abuse_contact: Option<String>,
+    pub per_hour: usize,
+    pub text_bytes: usize,
+}
+
+impl Default for Anonymous {
+    fn default() -> Self {
+        Anonymous {
+            enabled: true,
+            client_ip_header: None,
+            abuse_contact: None,
+            per_hour: ANONYMOUS_PER_HOUR,
+            text_bytes: ANONYMOUS_TEXT_BYTES,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AppState {
+    store: Store,
+    oidc: Option<Arc<Oidc>>,
+    mailer: Option<Arc<Mailer>>,
+    site: Arc<Site>,
+    anonymous: Arc<Anonymous>,
+    limit: Arc<RateLimit>,
+    metrics: Arc<Metrics>,
+}
+
+pub fn app(
+    store: Store,
+    assets: &std::path::Path,
+    site: Site,
+    oidc: Option<Oidc>,
+    mailer: Option<Mailer>,
+    anonymous: Anonymous,
+    metrics: Arc<Metrics>,
+) -> Router {
+    let state = AppState {
+        store,
+        oidc: oidc.map(Arc::new),
+        mailer: mailer.map(Arc::new),
+        site: Arc::new(site),
+        anonymous: Arc::new(anonymous),
+        limit: Arc::default(),
+        metrics,
+    };
+    let auth = Router::new()
+        .route(LOGIN_PATH, get(log_in))
+        .route(CALLBACK_PATH, get(callback))
+        .route("/auth/logout", get(log_out))
+        .route("/shares", get(shares_page))
+        .route("/api/secrets/{id}", delete(delete_secret));
+    let routes = Router::new()
+        .route("/", get(index))
+        .route("/s/{id}", get(secret_page))
+        .route("/api/secrets", post(create_secret))
+        .route("/api/secrets/{id}/reveal", post(reveal_secret));
+    let routes = if state.oidc.is_some() {
+        routes.merge(auth)
+    } else {
+        routes
+    };
+    routes
+        .layer(header(CACHE_CONTROL, "no-store"))
+        .nest_service("/assets", ServeDir::new(assets))
+        .layer(header(CONTENT_SECURITY_POLICY, CSP))
+        .layer(header(REFERRER_POLICY, "no-referrer"))
+        .layer(header(X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        .with_state(state)
+}
+
+pub async fn purge(
+    store: &Store,
+    mailer: Option<&Mailer>,
+    metrics: &Metrics,
+    now: i64,
+) -> rusqlite::Result<usize> {
+    let (secrets, unread) = store.purge_expired(now)?;
+    metrics.expired(secrets);
+    if let Some(mailer) = mailer.cloned() {
+        tokio::spawn(async move {
+            for notice in &unread {
+                mailer.send(notice, Receipt::Expired).await;
+            }
+        });
+    }
+    Ok(secrets)
+}
+
+fn header(
+    name: axum::http::HeaderName,
+    value: &'static str,
+) -> SetResponseHeaderLayer<HeaderValue> {
+    SetResponseHeaderLayer::overriding(name, HeaderValue::from_static(value))
+}
+
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value)
+}
+
+fn set_cookie(name: &str, value: &str, path: &str, max_age: i64, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}")
+}
+
+fn redirect(location: &str, cookies: &[String]) -> Response {
+    let mut response = (StatusCode::SEE_OTHER, [(LOCATION, location.to_string())]).into_response();
+    for cookie in cookies {
+        match HeaderValue::from_str(cookie) {
+            Ok(value) => response.headers_mut().append(SET_COOKIE, value),
+            Err(e) => return internal_error(e),
+        };
+    }
+    response
+}
+
+fn random_hex(bytes: usize) -> Result<String, getrandom::Error> {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::fill(&mut buffer)?;
+    Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn internal_error(e: impl std::fmt::Display) -> Response {
+    report("internal error", e);
+    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == SHA256_HEX_LEN
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn session_verifier(headers: &HeaderMap) -> Option<String> {
+    cookie(headers, SESSION_COOKIE).map(|token| pli_crypto::token_verifier(token.as_bytes()))
+}
+
+async fn member(
+    state: &AppState,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Option<Member>, Response> {
+    let Some(oidc) = &state.oidc else {
+        return Ok(None);
+    };
+    let bearer = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if let Some(token) = bearer {
+        return oidc.member_from_token(token).await.map_err(|e| {
+            if let AuthError::Provider(e) = e {
+                report("bearer token refused", e);
+            }
+            StatusCode::UNAUTHORIZED.into_response()
+        });
+    }
+    let same_origin = headers
+        .get(FETCH_SITE_HEADER)
+        .is_some_and(|value| value == "same-origin");
+    if method != Method::GET && !same_origin {
+        return Ok(None);
+    }
+    match session_verifier(headers) {
+        Some(verifier) => state
+            .store
+            .session(&verifier, now())
+            .map_err(internal_error),
+        None => Ok(None),
+    }
+}
+
+async fn index(State(state): State<AppState>, method: Method, headers: HeaderMap) -> Response {
+    let lang = Language::negotiate(&headers, state.site.default_language);
+    let member = match member(&state, &method, &headers).await {
+        Ok(member) => member.is_some(),
+        Err(response) => return response,
+    };
+    IndexPage {
+        name: state.site.name.clone(),
+        lang,
+        t: lang.messages(),
+        login: state.oidc.is_some(),
+        member,
+        abuse: state.anonymous.abuse_contact.clone(),
+        open: member || state.anonymous.enabled,
+    }
+    .into_response()
+}
+
+async fn secret_page(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let anonymous = match state.store.is_anonymous(&id) {
+        Ok(anonymous) => anonymous,
+        Err(e) => return internal_error(e),
+    };
+    let lang = Language::negotiate(&headers, state.site.default_language);
+    SecretPage {
+        name: state.site.name.clone(),
+        lang,
+        t: lang.messages(),
+        login: false,
+        member: false,
+        abuse: state.anonymous.abuse_contact.clone(),
+        anonymous,
+    }
+    .into_response()
+}
+
+async fn shares_page(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match member(&state, &method, &headers).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return redirect(LOGIN_PATH, &[]),
+        Err(response) => return response,
+    };
+    let shares = match state.store.shares(&owner.subject, now()) {
+        Ok(shares) => shares,
+        Err(e) => return internal_error(e),
+    };
+    let lang = Language::negotiate(&headers, state.site.default_language);
+    let t = lang.messages();
+    SharesPage {
+        name: state.site.name.clone(),
+        lang,
+        t,
+        login: true,
+        member: true,
+        abuse: state.anonymous.abuse_contact.clone(),
+        admin: owner.admin,
+        shares: shares
+            .into_iter()
+            .map(|share| ShareRow::new(share, t))
+            .collect(),
+    }
+    .into_response()
+}
+
+async fn log_in(State(state): State<AppState>) -> Response {
+    let Some(oidc) = &state.oidc else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (url, pending) = oidc.login();
+    let cookie = set_cookie(
+        LOGIN_COOKIE,
+        &pending,
+        AUTH_PATH,
+        LOGIN_SECONDS,
+        oidc.secure_cookies,
+    );
+    redirect(&url, &[cookie])
+}
+
+async fn callback(
+    State(state): State<AppState>,
+    Query(params): Query<Callback>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(oidc) = &state.oidc else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let secure = oidc.secure_cookies;
+    let forget_login = set_cookie(LOGIN_COOKIE, "", AUTH_PATH, 0, secure);
+    let (Some(code), Some(returned_state)) = (params.code, params.state) else {
+        return redirect("/", &[forget_login]);
+    };
+    let Some(pending) = cookie(&headers, LOGIN_COOKIE) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let member = match oidc.complete(pending, &returned_state, &code).await {
+        Ok(Some(member)) => member,
+        Ok(None) => return redirect("/", &[forget_login]),
+        Err(AuthError::Rejected) => return StatusCode::BAD_REQUEST.into_response(),
+        Err(AuthError::Provider(e)) => {
+            report("login failed", e);
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+    };
+    let token = match random_hex(SESSION_BYTES) {
+        Ok(token) => token,
+        Err(e) => return internal_error(e),
+    };
+    let verifier = pli_crypto::token_verifier(token.as_bytes());
+    if let Err(e) = state
+        .store
+        .open_session(&verifier, &member, now() + SESSION_SECONDS)
+    {
+        return internal_error(e);
+    }
+    let session = set_cookie(SESSION_COOKIE, &token, "/", SESSION_SECONDS, secure);
+    redirect("/", &[session, forget_login])
+}
+
+async fn log_out(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let secure = state.oidc.as_ref().is_some_and(|oidc| oidc.secure_cookies);
+    if let Some(verifier) = session_verifier(&headers)
+        && let Err(e) = state.store.close_session(&verifier)
+    {
+        return internal_error(e);
+    }
+    redirect("/", &[set_cookie(SESSION_COOKIE, "", "/", 0, secure)])
+}
+
+fn valid_label(label: Option<&str>) -> Option<Option<&str>> {
+    match label.map(str::trim).filter(|label| !label.is_empty()) {
+        Some(label)
+            if label.chars().count() > LABEL_MAX_CHARS || label.chars().any(char::is_control) =>
+        {
+            None
+        }
+        label => Some(label),
+    }
+}
+
+fn client_address(
+    headers: &HeaderMap,
+    trusted_header: Option<&str>,
+    peer: Option<SocketAddr>,
+) -> Option<IpAddr> {
+    trusted_header
+        .and_then(|name| headers.get_all(name).iter().next_back())
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .and_then(|address| address.trim().parse::<IpAddr>().ok())
+        .or(peer.map(|peer| peer.ip()))
+        .map(|address| address.to_canonical())
+}
+
+fn quota_key(address: Option<IpAddr>) -> String {
+    match address {
+        Some(IpAddr::V6(address)) => {
+            let network = &address.segments()[..IPV6_NETWORK_SEGMENTS];
+            let network: Vec<String> = network.iter().map(|s| format!("{s:x}")).collect();
+            format!("{}::/64", network.join(":"))
+        }
+        Some(address) => address.to_string(),
+        None => String::new(),
+    }
+}
+
+fn anonymous_refusal(
+    state: &AppState,
+    expires: Expiry,
+    body: &[u8],
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+) -> Option<Response> {
+    let refusal = |status, reason: &'static str| Some((status, reason).into_response());
+    if !state.anonymous.enabled {
+        return refusal(StatusCode::FORBIDDEN, "anonymous sharing is closed");
+    }
+    if expires == Expiry::Week {
+        return refusal(StatusCode::BAD_REQUEST, "expiration reserved to the team");
+    }
+    if body.len() > state.anonymous.text_bytes + AGE_ENVELOPE_BYTES {
+        return refusal(StatusCode::PAYLOAD_TOO_LARGE, "text too long");
+    }
+    let trusted_header = state.anonymous.client_ip_header.as_deref();
+    let key = quota_key(client_address(headers, trusted_header, peer));
+    if !state.limit.allow(&key, state.anonymous.per_hour, now()) {
+        return refusal(StatusCode::TOO_MANY_REQUESTS, "too many anonymous shares");
+    }
+    None
+}
+
+async fn create_secret(
+    State(state): State<AppState>,
+    Query(params): Query<CreateParams>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !body.starts_with(AGE_HEADER) {
+        return (StatusCode::BAD_REQUEST, "not an age file").into_response();
+    }
+    let verifier = match headers.get(VERIFIER_HEADER).map(HeaderValue::to_str) {
+        None => None,
+        Some(Ok(value)) if is_sha256_hex(value) => Some(value),
+        Some(_) => return (StatusCode::BAD_REQUEST, "invalid verifier").into_response(),
+    };
+    let Some(label) = valid_label(params.label.as_deref()) else {
+        return (StatusCode::BAD_REQUEST, "invalid label").into_response();
+    };
+    let owner = match member(&state, &method, &headers).await {
+        Ok(owner) => owner,
+        Err(response) => return response,
+    };
+    let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    if owner.is_none()
+        && let Some(refusal) = anonymous_refusal(&state, params.expires, &body, &headers, peer)
+    {
+        return refusal;
+    }
+    let entry = owner.as_ref().map(|owner| Entry {
+        owner: &owner.subject,
+        email: owner.email.as_deref(),
+        label,
+        language: Language::negotiate(&headers, state.site.default_language),
+    });
+    let created_at = now();
+    let id = match random_hex(ID_BYTES) {
+        Ok(id) => id,
+        Err(e) => return internal_error(e),
+    };
+    match state.store.insert(
+        &id,
+        &body,
+        created_at,
+        created_at + params.expires.seconds(),
+        verifier,
+        entry.as_ref(),
+    ) {
+        Ok(()) => {
+            match owner {
+                Some(_) => state.metrics.created_by_team(),
+                None => state.metrics.created_anonymously(body.len()),
+            }
+            (StatusCode::CREATED, id).into_response()
+        }
+        Err(e) => internal_error(e),
+    }
+}
+
+async fn delete_secret(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    match member(&state, &method, &headers).await {
+        Ok(Some(member)) if member.admin => {}
+        Ok(_) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return response,
+    }
+    match state.store.remove(&id, now()) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => internal_error(e),
+    }
+}
+
+fn notify(state: &AppState, notice: Option<Notice>, receipt: Receipt) {
+    if let (Some(notice), Some(mailer)) = (notice, state.mailer.clone()) {
+        tokio::spawn(async move { mailer.send(&notice, receipt).await });
+    }
+}
+
+async fn reveal_secret(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    token: Bytes,
+) -> Response {
+    let verifier = match std::str::from_utf8(&token) {
+        Ok("") => None,
+        Ok(token) if is_sha256_hex(token) => Some(pli_crypto::token_verifier(token.as_bytes())),
+        _ => return (StatusCode::BAD_REQUEST, "invalid token").into_response(),
+    };
+    match state.store.take(&id, now(), verifier.as_deref()) {
+        Ok(Reveal::Released(ciphertext, notice)) => {
+            notify(&state, notice, Receipt::Read);
+            state.metrics.read();
+            ciphertext.into_response()
+        }
+        Ok(Reveal::Missing) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Reveal::Refused) => StatusCode::FORBIDDEN.into_response(),
+        Ok(Reveal::Destroyed(notice)) => {
+            notify(&state, notice, Receipt::Destroyed);
+            StatusCode::GONE.into_response()
+        }
+        Err(e) => internal_error(e),
+    }
+}
