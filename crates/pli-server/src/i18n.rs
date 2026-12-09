@@ -76,6 +76,8 @@ pub struct Messages {
     pub mail_expired_body: &'static str,
     pub mail_destroyed_subject: &'static str,
     pub mail_destroyed_body: &'static str,
+    pub mail_received_subject: &'static str,
+    pub mail_received_body: &'static str,
     pub my_key: &'static str,
     pub key_intro: &'static str,
     pub public_key: &'static str,

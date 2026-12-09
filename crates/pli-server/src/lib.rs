@@ -4,6 +4,7 @@ mod limit;
 mod mail;
 mod metrics;
 mod report;
+mod requests;
 mod storage;
 mod store;
 
@@ -308,7 +309,13 @@ pub fn app(
         .route("/shares", get(shares_page))
         .route("/key", get(key_page))
         .route("/api/key", put(put_key))
-        .route("/api/secrets/{id}", delete(delete_secret));
+        .route("/api/secrets/{id}", delete(delete_secret))
+        .route("/api/requests", post(requests::create_request))
+        .route("/api/requests/{id}", delete(requests::delete_request))
+        .route(
+            "/api/requests/{id}/drop",
+            post(requests::fill_request).get(requests::read_drop),
+        );
     let routes = Router::new()
         .route("/", get(index))
         .route("/s/{id}", get(secret_page))

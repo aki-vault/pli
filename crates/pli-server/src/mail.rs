@@ -17,6 +17,7 @@ pub(crate) enum Receipt {
     Read,
     Expired,
     Destroyed,
+    Received,
 }
 
 impl Mailer {
@@ -43,6 +44,7 @@ impl Mailer {
             Receipt::Read => (t.mail_read_subject, t.mail_read_body),
             Receipt::Expired => (t.mail_expired_subject, t.mail_expired_body),
             Receipt::Destroyed => (t.mail_destroyed_subject, t.mail_destroyed_body),
+            Receipt::Received => (t.mail_received_subject, t.mail_received_body),
         };
         let fill = |text: &str| {
             text.replace("{created}", &utc(notice.created_at))

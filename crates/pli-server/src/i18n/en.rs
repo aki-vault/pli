@@ -62,6 +62,8 @@ pub const MESSAGES: Messages = Messages {
     mail_expired_body: "Your share “{name}”, created on {created}, expired on {at} without being read. It has been destroyed.\n\nThis message contains neither the secret nor the link.",
     mail_destroyed_subject: "Your share “{name}” was destroyed",
     mail_destroyed_body: "Your share “{name}”, created on {created}, was destroyed on {at} after 5 wrong passphrases. It was not read. If you did not expect these attempts, someone else may have the link.\n\nThis message contains neither the secret nor the link.",
+    mail_received_subject: "Your request “{name}” received a drop",
+    mail_received_body: "Your request “{name}”, created on {created}, received a drop on {at}. Open “My requests” to read it: it stays there for 7 days, then it is destroyed.\n\nThis message does not contain the drop.",
     my_key: "My key",
     key_intro: "This key decrypts the drops your clients send you. It is created in your browser: the server only knows its public half.",
     public_key: "Public key",

@@ -62,6 +62,8 @@ pub const MESSAGES: Messages = Messages {
     mail_expired_body: "Votre partage « {name} », créé le {created}, a expiré le {at} sans avoir été lu. Il a été détruit.\n\nCe message ne contient ni le secret ni le lien.",
     mail_destroyed_subject: "Votre partage « {name} » a été détruit",
     mail_destroyed_body: "Votre partage « {name} », créé le {created}, a été détruit le {at} après 5 phrases de passe fausses. Il n'a pas été lu. Si vous n'attendiez pas ces essais, quelqu'un d'autre a peut-être eu le lien.\n\nCe message ne contient ni le secret ni le lien.",
+    mail_received_subject: "Votre demande « {name} » a reçu un dépôt",
+    mail_received_body: "Votre demande « {name} », créée le {created}, a reçu un dépôt le {at}. Ouvrez « Mes demandes » pour le lire : il y reste 7 jours, puis il est détruit.\n\nCe message ne contient pas le dépôt.",
     my_key: "Ma clé",
     key_intro: "Cette clé déchiffre les dépôts que vos clients vous envoient. Elle est créée dans votre navigateur : le serveur n'en connaît que la partie publique.",
     public_key: "Clé publique",

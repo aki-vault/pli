@@ -13,6 +13,7 @@ const JOURNAL_SECONDS: i64 = 90 * 86_400;
 const NOTICE_COLUMNS: &str = "email, COALESCE(label, id), language, created_at, outcome_at";
 pub(crate) const FILE_DOWNLOADS: i64 = 3;
 const UPLOADS_SCHEMA: i64 = 1;
+pub(crate) const DROP_KEPT_SECONDS: i64 = 7 * 86_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShareStatus {
@@ -134,6 +135,19 @@ impl Store {
                  downloads_left INTEGER NOT NULL,
                  released_until INTEGER NOT NULL
              ) STRICT;
+             CREATE TABLE IF NOT EXISTS requests (
+                 id TEXT PRIMARY KEY,
+                 owner TEXT NOT NULL,
+                 email TEXT,
+                 label TEXT,
+                 language TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 received_at INTEGER,
+                 ciphertext BLOB,
+                 destroyed_at INTEGER
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS requests_by_owner ON requests (owner, created_at);
              CREATE TABLE IF NOT EXISTS member_keys (
                  subject TEXT PRIMARY KEY,
                  public_key TEXT NOT NULL,
@@ -395,6 +409,15 @@ impl Store {
             "DELETE FROM shares WHERE created_at <= ?1",
             params![now - JOURNAL_SECONDS],
         )?;
+        transaction.execute(
+            "DELETE FROM requests WHERE created_at <= ?1",
+            params![now - JOURNAL_SECONDS],
+        )?;
+        transaction.execute(
+            "UPDATE requests SET ciphertext = NULL, destroyed_at = received_at + ?2
+             WHERE ciphertext IS NOT NULL AND received_at <= ?1 - ?2",
+            params![now, DROP_KEPT_SECONDS],
+        )?;
         let unread = transaction
             .prepare(&format!(
                 "UPDATE shares SET outcome = '{OUTCOME_EXPIRED}', outcome_at = expires_at
@@ -498,6 +521,72 @@ impl Store {
             params![subject, public_key, now, replace],
         )?;
         Ok(changed == 1)
+    }
+
+    pub(crate) fn insert_request(
+        &self,
+        id: &str,
+        entry: &Entry,
+        now: i64,
+        expires_at: i64,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT INTO requests (id, owner, email, label, language, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                entry.owner,
+                entry.email,
+                entry.label,
+                entry.language.code(),
+                now,
+                expires_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn fill_request(
+        &self,
+        id: &str,
+        ciphertext: &[u8],
+        now: i64,
+    ) -> rusqlite::Result<Option<Option<Notice>>> {
+        self.conn()
+            .query_row(
+                "UPDATE requests SET ciphertext = ?2, received_at = ?3
+                 WHERE id = ?1 AND received_at IS NULL AND destroyed_at IS NULL
+                   AND expires_at > ?3
+                 RETURNING email, COALESCE(label, id), language, created_at, received_at",
+                params![id, ciphertext, now],
+                notice,
+            )
+            .optional()
+    }
+
+    pub(crate) fn request_drop(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        self.conn()
+            .query_row(
+                "SELECT ciphertext FROM requests
+                 WHERE id = ?1 AND owner = ?2 AND ciphertext IS NOT NULL AND received_at > ?3",
+                params![id, owner, now - DROP_KEPT_SECONDS],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub(crate) fn close_request(&self, id: &str, owner: &str, now: i64) -> rusqlite::Result<bool> {
+        let closed = self.conn().execute(
+            "UPDATE requests SET ciphertext = NULL, destroyed_at = ?3
+             WHERE id = ?1 AND owner = ?2 AND destroyed_at IS NULL",
+            params![id, owner, now],
+        )?;
+        Ok(closed == 1)
     }
 
     pub(crate) fn close_session(&self, verifier: &str) -> rusqlite::Result<()> {
