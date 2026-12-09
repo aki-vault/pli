@@ -308,6 +308,7 @@ pub fn app(
         .route("/auth/logout", get(log_out))
         .route("/shares", get(shares_page))
         .route("/key", get(key_page))
+        .route("/api/oidc", get(cli_login))
         .route("/api/key", put(put_key))
         .route("/api/secrets/{id}", delete(delete_secret))
         .route("/requests", get(requests::requests_page))
@@ -599,6 +600,13 @@ async fn shares_page(
             .collect(),
     }
     .into_response()
+}
+
+async fn cli_login(State(state): State<AppState>) -> Response {
+    match &state.oidc {
+        Some(oidc) => Json(oidc.login.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn key_page(State(state): State<AppState>, method: Method, headers: HeaderMap) -> Response {

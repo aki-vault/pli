@@ -510,3 +510,15 @@ async fn a_member_without_a_key_lands_on_the_key_page_after_login() {
     assert_eq!(first.header("location"), "/key");
     assert_eq!(second.header("location"), "/");
 }
+
+#[tokio::test]
+async fn the_cli_learns_where_and_as_whom_to_log_in() {
+    let server = TeamServer::start().await;
+
+    let reply = server.send(Method::GET, "/api/oidc", &[], b"").await;
+
+    assert_eq!(reply.status, StatusCode::OK);
+    let login: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(login["issuer"], server.provider.url);
+    assert_eq!(login["client_id"], "pli");
+}

@@ -39,6 +39,13 @@ pub struct Oidc {
     admin_group: Option<String>,
     pub(crate) rescue_key: String,
     pub(crate) secure_cookies: bool,
+    pub(crate) login: CliLogin,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct CliLogin {
+    issuer: String,
+    client_id: String,
 }
 
 pub(crate) enum AuthError {
@@ -67,6 +74,10 @@ impl Oidc {
         let http = reqwest::ClientBuilder::new()
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
+        let login = CliLogin {
+            issuer: config.issuer.clone(),
+            client_id: config.client_id.clone(),
+        };
         let metadata =
             CoreProviderMetadata::discover_async(IssuerUrl::new(config.issuer)?, &http).await?;
         let public_url = config.public_url.trim_end_matches('/');
@@ -83,6 +94,7 @@ impl Oidc {
             admin_group: config.admin_group,
             rescue_key: config.rescue_key,
             secure_cookies: public_url.starts_with("https://"),
+            login,
         })
     }
 
