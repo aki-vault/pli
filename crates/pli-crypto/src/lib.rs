@@ -76,11 +76,11 @@ pub struct StreamEncryptor {
 
 impl StreamEncryptor {
     pub fn new(recipient: &str) -> Result<Self, Error> {
-        let recipient =
-            age::pq::Recipient::from_str(recipient.trim()).map_err(|_| Error::InvalidKey)?;
-        let encryptor =
-            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-                .map_err(Error::Encrypt)?;
+        Self::for_recipients(&[recipient])
+    }
+
+    pub fn for_recipients(recipients: &[&str]) -> Result<Self, Error> {
+        let encryptor = encryptor_for(recipients)?;
         let output = Output::default();
         let writer = encryptor.wrap_output(output.clone()).map_err(Error::Io)?;
         Ok(StreamEncryptor {
@@ -133,19 +133,23 @@ pub fn encrypt(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     encrypt_for(&[recipient], plaintext)
 }
 
-pub fn encrypt_for(recipients: &[&str], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+fn encryptor_for(recipients: &[&str]) -> Result<age::Encryptor, Error> {
     let recipients = recipients
         .iter()
         .map(|recipient| {
             age::pq::Recipient::from_str(recipient.trim()).map_err(|_| Error::InvalidKey)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let encryptor = age::Encryptor::with_recipients(
+    age::Encryptor::with_recipients(
         recipients
             .iter()
             .map(|recipient| recipient as &dyn age::Recipient),
     )
-    .map_err(Error::Encrypt)?;
+    .map_err(Error::Encrypt)
+}
+
+pub fn encrypt_for(recipients: &[&str], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    let encryptor = encryptor_for(recipients)?;
     let mut ciphertext = Vec::new();
     let mut writer = encryptor.wrap_output(&mut ciphertext).map_err(Error::Io)?;
     writer.write_all(plaintext).map_err(Error::Io)?;

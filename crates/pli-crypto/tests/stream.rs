@@ -79,3 +79,22 @@ fn a_truncated_stream_fails_instead_of_ending_early() {
 
     assert!(std::io::Read::read_to_end(&mut reader, &mut Vec::new()).is_err());
 }
+
+#[test]
+fn a_file_streamed_to_two_recipients_opens_with_either_key() {
+    let member = pli_crypto::generate_identity();
+    let rescue = pli_crypto::generate_identity();
+    let plaintext = sample(MIB + 3);
+    let mut encryptor = StreamEncryptor::for_recipients(&[&member.public, &rescue.public]).unwrap();
+    let mut ciphertext = encryptor.push(&plaintext).unwrap();
+    ciphertext.extend(encryptor.finish().unwrap());
+
+    assert_eq!(
+        pli_crypto::decrypt(&member.secret, &ciphertext).unwrap(),
+        plaintext
+    );
+    assert_eq!(
+        pli_crypto::decrypt(&rescue.secret, &ciphertext).unwrap(),
+        plaintext
+    );
+}
