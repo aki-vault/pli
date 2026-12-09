@@ -91,6 +91,7 @@ main { max-width: 620px; margin: 0 auto; padding: 64px 20px 32px; }
 .hero h1 { margin: 0 0 10px; font-size: clamp(2.1rem, 5vw, 2.9rem); font-weight: 700; letter-spacing: -0.028em; line-height: 1.06; }
 .hero p { margin: 0 auto; max-width: 30em; font-size: 17px; line-height: 1.45; color: var(--sec); }
 .hero-left { text-align: left; margin-bottom: 4px; }
+.hero-left p { margin: 0; }
 h2 { margin: 18px 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.022em; line-height: 1.15; }
 
 .card { background: var(--card); border-radius: 22px; box-shadow: var(--shadow); }

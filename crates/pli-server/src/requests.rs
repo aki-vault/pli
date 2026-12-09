@@ -1,7 +1,8 @@
 use crate::i18n::Messages;
+use crate::store::{DROP_KEPT_SECONDS, Request};
 use crate::{
-    AGE_HEADER, AppState, CreateParams, Entry, ID_BYTES, Language, Receipt, internal_error, member,
-    notify, now, random_hex, valid_label,
+    AGE_HEADER, AppState, CreateParams, Entry, ID_BYTES, LOGIN_PATH, Language, Receipt,
+    internal_error, member, notify, now, random_hex, redirect, utc, valid_label,
 };
 use askama::Template;
 use askama_web::WebTemplate;
@@ -26,6 +27,90 @@ struct OpenRequest {
     label: Option<String>,
     member_key: String,
     rescue_key: String,
+}
+
+#[derive(Template, WebTemplate)]
+#[template(path = "requests.html")]
+struct RequestsPage {
+    name: String,
+    lang: Language,
+    t: &'static Messages,
+    login: bool,
+    member: bool,
+    abuse: Option<String>,
+    requests: Vec<RequestRow>,
+}
+
+struct RequestRow {
+    id: String,
+    label: Option<String>,
+    created: String,
+    expires: String,
+    status: &'static str,
+    kind: &'static str,
+    changed: Option<String>,
+    waiting: bool,
+    readable_until: Option<String>,
+}
+
+impl RequestRow {
+    fn new(request: Request, t: &Messages, now: i64) -> Self {
+        let expired = request.expires_at <= now;
+        let (status, kind, changed) = match (request.destroyed_at, request.received_at) {
+            (Some(at), _) => (t.destroyed, "dead", Some(at)),
+            (None, Some(at)) => (t.received_status, "read", Some(at)),
+            (None, None) if expired => (t.expired, "exp", None),
+            (None, None) => (t.waiting, "wait", None),
+        };
+        let readable = request
+            .destroyed_at
+            .is_none()
+            .then_some(request.received_at)
+            .flatten();
+        RequestRow {
+            id: request.id,
+            label: request.label,
+            created: utc(request.created_at),
+            expires: utc(request.expires_at),
+            status,
+            kind,
+            changed: changed.map(utc),
+            waiting: changed.is_none() && !expired,
+            readable_until: readable.map(|at| utc(at + DROP_KEPT_SECONDS)),
+        }
+    }
+}
+
+pub(crate) async fn requests_page(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let owner = match member(&state, &method, &headers).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return redirect(LOGIN_PATH, &[]),
+        Err(response) => return response,
+    };
+    let requests = match state.store.requests(&owner.subject) {
+        Ok(requests) => requests,
+        Err(e) => return internal_error(e),
+    };
+    let lang = Language::negotiate(&headers, state.site.default_language);
+    let t = lang.messages();
+    let now = now();
+    RequestsPage {
+        name: state.site.name.clone(),
+        lang,
+        t,
+        login: true,
+        member: true,
+        abuse: state.anonymous.abuse_contact.clone(),
+        requests: requests
+            .into_iter()
+            .map(|request| RequestRow::new(request, t, now))
+            .collect(),
+    }
+    .into_response()
 }
 
 pub(crate) async fn drop_page(

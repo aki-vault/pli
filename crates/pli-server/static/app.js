@@ -2,6 +2,7 @@ import init, {
   generate_identity,
   is_valid_identity,
   encrypt,
+  encrypt_for,
   decrypt,
   encrypt_with_passphrase,
   decrypt_with_passphrase,
@@ -483,6 +484,129 @@ const regenerate = () => {
   $("key-create").hidden = false;
 };
 
+const createRequest = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    const query = new URLSearchParams({ expires: form.elements.expires.value, label: form.elements.label.value.trim() });
+    const response = await fetch(`/api/requests?${query}`, { method: "POST" });
+    if (response.status === 409) throw new Refusal(messages.key_missing);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    form.hidden = true;
+    $("link").value = `${location.origin}/d/${await response.text()}`;
+    $("request-result").hidden = false;
+    $("error").hidden = true;
+    $("link").select();
+  } catch (error) {
+    showError(error instanceof Refusal ? error.message : messages.request_failed);
+    button.disabled = false;
+  }
+};
+
+const sendDrop = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await init();
+    const plaintext = new TextEncoder().encode(form.elements.secret.value);
+    const ciphertext = encrypt_for([form.dataset.memberKey, form.dataset.rescueKey], plaintext);
+    const id = location.pathname.split("/").pop();
+    const response = await fetch(`/api/requests/${encodeURIComponent(id)}/drop`, { method: "POST", body: ciphertext });
+    if (response.status === 404) {
+      location.reload();
+      return;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    form.hidden = true;
+    $("error").hidden = true;
+    $("dropped").hidden = false;
+    lockLanguage();
+  } catch {
+    showError(messages.drop_failed);
+    button.disabled = false;
+  }
+};
+
+let memberSecret = null;
+let pendingRead = null;
+
+const showDrop = async (id) => {
+  const response = await fetch(`/api/requests/${encodeURIComponent(id)}/drop`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const ciphertext = new Uint8Array(await response.arrayBuffer());
+  let plaintext;
+  try {
+    plaintext = decrypt(memberSecret, ciphertext);
+  } catch {
+    throw new Refusal(messages.drop_unreadable);
+  }
+  $("plaintext").value = new TextDecoder().decode(plaintext);
+  $("error").hidden = true;
+  $("drop-reader").hidden = false;
+  $("drop-reader").scrollIntoView({ block: "nearest" });
+};
+
+const readDrop = async (event) => {
+  const { read: id } = event.currentTarget.dataset;
+  if (!storedKey()) {
+    showError(messages.no_local_key);
+    return;
+  }
+  $("drop-reader").hidden = true;
+  if (!memberSecret) {
+    pendingRead = id;
+    $("unlock").hidden = false;
+    $("unlock-passphrase").focus();
+    return;
+  }
+  try {
+    await showDrop(id);
+  } catch (error) {
+    showError(error instanceof Refusal ? error.message : messages.read_failed);
+  }
+};
+
+const unlock = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await init();
+    try {
+      [memberSecret] = decrypt_identity(storedKey().backup, form.elements.passphrase.value);
+    } catch {
+      throw new Refusal(messages.import_failed);
+    }
+    form.reset();
+    form.hidden = true;
+    await showDrop(pendingRead);
+  } catch (error) {
+    showError(error instanceof Refusal ? error.message : messages.read_failed);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+const deleteRequest = async (event) => {
+  const button = event.currentTarget;
+  if (!("armed" in button.dataset)) {
+    button.dataset.armed = "";
+    button.textContent = messages.confirm_delete;
+    return;
+  }
+  const response = await fetch(`/api/requests/${encodeURIComponent(button.dataset.delete)}`, { method: "DELETE" }).catch(() => null);
+  if (response?.ok || response?.status === 404) {
+    location.reload();
+    return;
+  }
+  showError(messages.delete_failed);
+};
+
 const DELETE_RESULTS = { 204: "deleted", 404: "delete_missing" };
 
 const deleteShare = async (event) => {
@@ -526,5 +650,10 @@ $("reveal-button")?.addEventListener("click", reveal);
 $("key-create")?.addEventListener("submit", createKey);
 $("key-import")?.addEventListener("submit", importKey);
 $("regenerate")?.addEventListener("click", regenerate);
+$("request")?.addEventListener("submit", createRequest);
+$("drop")?.addEventListener("submit", sendDrop);
+$("unlock")?.addEventListener("submit", unlock);
+document.querySelectorAll("[data-read]").forEach((button) => button.addEventListener("click", readDrop));
+document.querySelectorAll("[data-delete]").forEach((button) => button.addEventListener("click", deleteRequest));
 if ($("key")) showKey();
 if ($("reveal-button") && linkFragment().isProtected) $("passphrase-field").hidden = false;

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="stack wide">
+  <div class="hero hero-left">
+    <h1>{{ t.my_requests }}</h1>
+    <p>{{ t.requests_intro }}</p>
+  </div>
+  <form id="request" class="card form">
+    <div>
+      <label class="field-label" for="label">{{ t.request_label }}</label>
+      <input id="label" name="label" class="input" maxlength="200" required autocomplete="off">
+    </div>
+    <fieldset>
+      <legend class="field-label">{{ t.expiration }}</legend>
+      <div class="seg">
+        <label><input type="radio" name="expires" value="1h"><span>{{ t.one_hour }}</span></label>
+        <label><input type="radio" name="expires" value="1d"><span>{{ t.one_day }}</span></label>
+        <label><input type="radio" name="expires" value="1w" checked><span>{{ t.one_week }}</span></label>
+      </div>
+    </fieldset>
+    <button type="submit" class="primary"><svg><use href="#i-key"/></svg>{{ t.create_request }}</button>
+  </form>
+  <div id="request-result" class="card done" hidden>
+    <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <h2>{{ t.request_ready }}</h2>
+    <p class="sub">{{ t.request_ready_note }}</p>
+    <div class="linkbox">
+      <label class="sr" for="link">{{ t.link_label }}</label>
+      <input id="link" readonly>
+      <button type="button" class="copy-button copy" data-copy="link"><span class="c-idle"><svg><use href="#i-copy"/></svg>{{ t.copy }}</span><span class="c-done"><svg><use href="#i-check"/></svg>{{ t.copied }}</span></button>
+    </div>
+  </div>
+  <form id="unlock" class="card form" hidden>
+    <p class="lead">{{ t.unlock_note }}</p>
+    <div>
+      <label class="field-label" for="unlock-passphrase">{{ t.passphrase }}</label>
+      <input id="unlock-passphrase" name="passphrase" class="input" type="password" required autocomplete="current-password">
+    </div>
+    <button type="submit" class="primary"><svg><use href="#i-key"/></svg>{{ t.unlock }}</button>
+  </form>
+  <div id="drop-reader" class="card revealed" hidden>
+    <div class="secret-head">
+      <h2><label for="plaintext">{{ t.drop_label }}</label></h2>
+      <button type="button" class="copy-button copy" data-copy="plaintext"><span class="c-idle"><svg><use href="#i-copy"/></svg>{{ t.copy }}</span><span class="c-done"><svg><use href="#i-check"/></svg>{{ t.copied }}</span></button>
+    </div>
+    <textarea id="plaintext" class="secret" rows="8" readonly></textarea>
+  </div>
+  {% if requests.is_empty() %}
+  <div class="card notice"><p>{{ t.no_requests }}</p></div>
+  {% else %}
+  <ul class="list">
+    {% for request in requests %}
+    <li>
+      <div class="li-main">
+        {% if let Some(label) = request.label %}<strong>{{ label }}</strong>{% else %}<strong class="untitled">{{ request.id }}</strong>{% endif %}
+        <span>{% if request.waiting %}<code>/d/{{ request.id }}</code>{% else %}<code>{{ request.id }}</code>{% endif %} · {{ t.created }} {{ request.created }} · {{ t.expires }} {{ request.expires }}</span>
+        {% if let Some(until) = request.readable_until %}<span>{{ t.readable_until }} {{ until }}</span>{% endif %}
+        {% if request.readable_until.is_some() || request.waiting %}
+        <span class="inline">
+          {% if request.readable_until.is_some() %}<button type="button" class="chip" data-read="{{ request.id }}"><svg><use href="#i-lock"/></svg>{{ t.read_drop }}</button>{% endif %}
+          <button type="button" class="chip" data-delete="{{ request.id }}">{{ t.delete_request }}</button>
+        </span>
+        {% endif %}
+      </div>
+      <div class="li-status">
+        <span class="pill pill-{{ request.kind }}">{{ request.status }}</span>
+        {% if let Some(changed) = request.changed %}<small>{{ changed }}</small>{% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endblock %}

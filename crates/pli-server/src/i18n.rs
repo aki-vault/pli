@@ -98,6 +98,20 @@ pub struct Messages {
     pub drop_done_title: &'static str,
     pub drop_done: &'static str,
     pub drop_closed: &'static str,
+    pub my_requests: &'static str,
+    pub requests_intro: &'static str,
+    pub request_label: &'static str,
+    pub create_request: &'static str,
+    pub request_ready: &'static str,
+    pub request_ready_note: &'static str,
+    pub no_requests: &'static str,
+    pub received_status: &'static str,
+    pub readable_until: &'static str,
+    pub read_drop: &'static str,
+    pub delete_request: &'static str,
+    pub unlock_note: &'static str,
+    pub unlock: &'static str,
+    pub drop_label: &'static str,
     pub script: ScriptMessages,
 }
 
@@ -135,6 +149,12 @@ pub struct ScriptMessages {
     pub import_failed: &'static str,
     pub import_other_key: &'static str,
     pub drop_failed: &'static str,
+    pub request_failed: &'static str,
+    pub key_missing: &'static str,
+    pub no_local_key: &'static str,
+    pub drop_unreadable: &'static str,
+    pub read_failed: &'static str,
+    pub confirm_delete: &'static str,
 }
 
 impl Language {

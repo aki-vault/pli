@@ -67,7 +67,7 @@ IPv6 clients are counted per `/64`. The counter lives in memory: it resets on re
 
 ### Team login (OIDC)
 
-Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anonymous only and `/auth/*` and `/shares` do not exist.
+Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anonymous only and `/auth/*`, `/shares`, `/key` and `/requests` do not exist.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -76,6 +76,9 @@ Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anony
 | `PLI_OIDC_CLIENT_SECRET` | none | Leave unset for a public client. |
 | `PLI_OIDC_GROUP` | none | Required with the issuer. Only accounts in this group are team members; anyone else stays anonymous. |
 | `PLI_OIDC_ADMIN_GROUP` | none | Members of this group can delete any share by its id from the "My shares" page. |
+| `PLI_RESCUE_KEY` | none | Required with the issuer. The team's rescue public key (`age1pq1…`). Every drop is encrypted for the member who asked for it and for this key, so the team can still read it if the member loses their key. Keep the private half offline, for example in a password manager. |
+
+Generate the rescue key with `age-keygen -pq` (age 1.3 or later) and give Pli only the public key it prints.
 
 Register `PLI_PUBLIC_URL` followed by `/auth/callback` as the redirect URI. Pli asks for the `openid`, `profile` and `email` scopes and reads group membership from a `groups` claim in the userinfo response. That claim name cannot be changed yet. Session cookies are marked `Secure` when `PLI_PUBLIC_URL` starts with `https://`.
 
@@ -158,6 +161,7 @@ PLI_OIDC_CLIENT_ID=pli
 PLI_OIDC_CLIENT_SECRET=change-me
 PLI_OIDC_GROUP=pli-team
 PLI_OIDC_ADMIN_GROUP=pli-admins
+PLI_RESCUE_KEY=age1pq1...
 PLI_SMTP_URL=smtps://pli:change-me@smtp.example.com
 PLI_MAIL_FROM=Example Vault <vault@example.com>
 PLI_METRICS_ADDRESS=127.0.0.1:9100

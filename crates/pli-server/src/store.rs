@@ -40,6 +40,15 @@ pub struct Entry<'a> {
     pub language: Language,
 }
 
+pub(crate) struct Request {
+    pub(crate) id: String,
+    pub(crate) label: Option<String>,
+    pub(crate) created_at: i64,
+    pub(crate) expires_at: i64,
+    pub(crate) received_at: Option<i64>,
+    pub(crate) destroyed_at: Option<i64>,
+}
+
 pub(crate) struct Member {
     pub(crate) subject: String,
     pub(crate) email: Option<String>,
@@ -562,6 +571,26 @@ impl Store {
                 notice,
             )
             .optional()
+    }
+
+    pub(crate) fn requests(&self, owner: &str) -> rusqlite::Result<Vec<Request>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT id, label, created_at, expires_at, received_at, destroyed_at FROM requests
+             WHERE owner = ?1 ORDER BY created_at DESC, id",
+        )?;
+        statement
+            .query_map(params![owner], |row| {
+                Ok(Request {
+                    id: row.get(0)?,
+                    label: row.get(1)?,
+                    created_at: row.get(2)?,
+                    expires_at: row.get(3)?,
+                    received_at: row.get(4)?,
+                    destroyed_at: row.get(5)?,
+                })
+            })?
+            .collect()
     }
 
     pub(crate) fn open_request(

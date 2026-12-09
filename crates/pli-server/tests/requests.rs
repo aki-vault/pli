@@ -236,3 +236,41 @@ async fn the_drop_page_encrypts_for_the_member_and_the_rescue_key_until_the_drop
     assert!(!closed.body.contains(&key.public));
     assert!(!closed.body.contains("Accès FTP"));
 }
+
+#[tokio::test]
+async fn the_requests_page_lists_the_member_requests_and_what_became_of_them() {
+    let server = TeamServer::start().await;
+    let bob = member_with_key(&server, BOB).await;
+    let alice = member_with_key(&server, ALICE).await;
+    let waiting = request(&server, ("cookie", &bob), "expires=1w&label=Base%20MySQL")
+        .await
+        .body;
+    let received = request(
+        &server,
+        ("cookie", &bob),
+        "expires=1w&label=Acc%C3%A8s%20FTP",
+    )
+    .await
+    .body;
+    request(
+        &server,
+        ("cookie", &alice),
+        "expires=1w&label=Cl%C3%A9%20SSH",
+    )
+    .await;
+    fill(&server, &received, DROP).await;
+
+    let page = server
+        .send(Method::GET, "/requests", &[("cookie", &bob)], b"")
+        .await;
+    let anonymous = server.send(Method::GET, "/requests", &[], b"").await;
+
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Base MySQL"));
+    assert!(page.body.contains(&format!("/d/{waiting}")));
+    assert!(page.body.contains("Accès FTP"));
+    assert!(page.body.contains(&format!("data-read=\"{received}\"")));
+    assert!(!page.body.contains(&format!("data-read=\"{waiting}\"")));
+    assert!(!page.body.contains("Clé SSH"));
+    assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+}
