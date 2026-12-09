@@ -8,6 +8,7 @@ use std::io::Read;
 use std::thread::sleep;
 use std::time::Duration;
 
+pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const PART_BYTES: usize = 16 * 1024 * 1024;
 const UPLOAD_HEADER: &str = "Pli-Upload";
 const ATTEMPTS: u32 = 5;
@@ -30,8 +31,12 @@ enum Failure {
 }
 
 impl From<reqwest::Error> for Failure {
-    fn from(_: reqwest::Error) -> Self {
-        Failure::Retry
+    fn from(e: reqwest::Error) -> Self {
+        if e.is_builder() || e.is_decode() {
+            Failure::Fatal(Error::Http(e))
+        } else {
+            Failure::Retry
+        }
     }
 }
 

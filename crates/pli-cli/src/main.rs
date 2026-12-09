@@ -1,17 +1,15 @@
 use clap::{Parser, Subcommand};
 use pli_cli::{DropLink, Error, Expiry, Keychain, Link, Member, Received, Verification};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tempfile::NamedTempFile;
 
 const MAX_INPUT_BYTES: u64 = 10 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const KEY_FILE: &str = "key.age";
 const PRIVATE_DIRECTORY: u32 = 0o700;
-const PRIVATE_FILE: u32 = 0o600;
 
 #[derive(Parser)]
 #[command(
@@ -130,7 +128,7 @@ fn login(server: &str) -> Result<(), Error> {
 
 fn send_member_file(member: &Member, path: &Path, expires: Expiry) -> Result<String, Error> {
     let file = File::open(path)?;
-    if file.metadata()?.len() > MAX_FILE_BYTES {
+    if file.metadata()?.len() > pli_cli::MAX_FILE_BYTES {
         return Err(Error::FileTooLarge);
     }
     let name = path
@@ -173,22 +171,19 @@ fn request(server: &str, label: &str, expires: Expiry) -> Result<(), Error> {
 fn import_key(file: Option<&Path>) -> Result<(), Error> {
     let backup = String::from_utf8(read_input(file, MAX_INPUT_BYTES)?)
         .map_err(|_| io::Error::other("the backup is not text"))?;
-    let identity = pli_cli::import_key(&backup, &ask("Key passphrase: ")?)?;
+    pli_cli::unlock_key(&backup, &ask("Key passphrase: ")?)?;
     let path = key_path()?;
-    if let Some(directory) = path.parent() {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(PRIVATE_DIRECTORY)
-            .create(directory)?;
-    }
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(PRIVATE_FILE)
-        .open(&path)?
-        .write_all(backup.trim().as_bytes())?;
-    eprintln!("Imported the key {}…", &identity.public[..24]);
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no directory for the key"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIRECTORY)
+        .create(directory)?;
+    let mut partial = NamedTempFile::new_in(directory)?;
+    partial.write_all(backup.trim().as_bytes())?;
+    partial.persist(&path).map_err(|e| e.error)?;
+    eprintln!("Imported your member key into {}.", path.display());
     Ok(())
 }
 
@@ -197,7 +192,7 @@ fn member_secret() -> Result<String, Error> {
         io::ErrorKind::NotFound => io::Error::other("no member key, run pli import-key first"),
         _ => e,
     })?;
-    Ok(pli_cli::import_key(&backup, &ask("Key passphrase: ")?)?.secret)
+    Ok(pli_cli::unlock_key(&backup, &ask("Key passphrase: ")?)?.secret)
 }
 
 fn write_to(

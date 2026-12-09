@@ -125,7 +125,7 @@ fn a_member_file_goes_up_in_parts_and_reads_back_with_its_name() {
 const PASSPHRASE: &str = "correct horse battery staple";
 
 fn read_drop(team: &Team, tokens: &Memory, link: &str, backup: &str) -> (Received, Vec<u8>) {
-    let identity = pli_cli::import_key(backup, PASSPHRASE).unwrap();
+    let identity = pli_cli::unlock_key(backup, PASSPHRASE).unwrap();
     let drop = DropLink::parse(link).unwrap();
     let mut output = Vec::new();
     let received = pli_cli::get_drop(
@@ -176,7 +176,7 @@ fn a_backup_opened_with_the_wrong_passphrase_is_refused() {
     let key = pli_crypto::generate_identity();
     let backup = pli_crypto::encrypt_identity(&key.secret, PASSPHRASE).unwrap();
 
-    let imported = pli_cli::import_key(&backup, "not the passphrase");
+    let imported = pli_cli::unlock_key(&backup, "not the passphrase");
 
-    assert!(matches!(imported, Err(pli_cli::Error::WrongPassphrase)));
+    assert!(matches!(imported, Err(pli_cli::Error::UnreadableKey)));
 }

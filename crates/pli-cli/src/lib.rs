@@ -8,9 +8,9 @@ mod drops;
 mod team;
 mod upload;
 
-pub use drops::{DropLink, get_drop, import_key};
+pub use drops::{DropLink, get_drop, unlock_key};
 pub use team::{Keychain, Member, Session, Tokens, Verification, login, logout, request};
-pub use upload::send_file;
+pub use upload::{MAX_FILE_BYTES, send_file};
 
 const PROTECTED: &str = "p.";
 pub(crate) const SHARE_PATH: &str = "/s/";
@@ -56,6 +56,7 @@ pub enum Error {
     NoMemberKey,
     Keychain(String),
     UploadFailed,
+    UnreadableKey,
     FileTooLarge,
     Status(StatusCode),
     UnexpectedAnswer,
@@ -88,7 +89,8 @@ impl fmt::Display for Error {
             }
             Error::Keychain(e) => write!(f, "cannot use the system keychain: {e}"),
             Error::UploadFailed => f.write_str("the upload kept failing, try again later"),
-            Error::FileTooLarge => f.write_str("files are limited to 5 GB"),
+            Error::UnreadableKey => f.write_str("wrong passphrase, or not a Pli member key backup"),
+            Error::FileTooLarge => write!(f, "files are limited to {} GiB", MAX_FILE_BYTES >> 30),
             Error::Status(status) => write!(f, "the server answered {status}"),
             Error::UnexpectedAnswer => f.write_str("the server sent an unexpected answer"),
             Error::Http(e) => write!(f, "cannot reach the server: {e}"),

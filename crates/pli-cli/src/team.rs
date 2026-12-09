@@ -186,14 +186,22 @@ fn poll(
     let mut interval = device.interval.unwrap_or(DEFAULT_POLL_SECONDS);
     while Instant::now() < deadline {
         sleep(Duration::from_secs(interval));
-        let response = Client::new()
+        let sent = Client::new()
             .post(token_endpoint)
             .form(&[
                 ("grant_type", DEVICE_GRANT),
                 ("device_code", device.device_code.as_str()),
                 ("client_id", client_id),
             ])
-            .send()?;
+            .send();
+        let response = match sent {
+            Ok(response) => response,
+            Err(e) if e.is_connect() || e.is_timeout() => {
+                interval = interval.max(1) * 2;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         if response.status().is_success() {
             return Ok(response.json()?);
         }

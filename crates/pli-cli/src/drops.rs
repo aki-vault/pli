@@ -32,8 +32,8 @@ struct DropFile {
     name: String,
 }
 
-pub fn import_key(backup: &str, passphrase: &str) -> Result<Identity, Error> {
-    pli_crypto::decrypt_identity(backup, passphrase).map_err(|_| Error::WrongPassphrase)
+pub fn unlock_key(backup: &str, passphrase: &str) -> Result<Identity, Error> {
+    pli_crypto::decrypt_identity(backup, passphrase).map_err(|_| Error::UnreadableKey)
 }
 
 pub fn get_drop(
