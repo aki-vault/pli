@@ -70,6 +70,12 @@ pub fn encrypt(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, JsError> {
 }
 
 #[wasm_bindgen]
+pub fn encrypt_for(recipients: Vec<String>, plaintext: &[u8]) -> Result<Vec<u8>, JsError> {
+    let recipients: Vec<&str> = recipients.iter().map(String::as_str).collect();
+    crate::encrypt_for(&recipients, plaintext).map_err(js_err)
+}
+
+#[wasm_bindgen]
 pub fn decrypt(identity: &str, ciphertext: &[u8]) -> Result<Vec<u8>, JsError> {
     crate::decrypt(identity, ciphertext).map_err(js_err)
 }

@@ -135,6 +135,26 @@ pub fn encrypt(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     age::encrypt(&recipient, plaintext).map_err(Error::Encrypt)
 }
 
+pub fn encrypt_for(recipients: &[&str], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
+    let recipients = recipients
+        .iter()
+        .map(|recipient| {
+            age::pq::Recipient::from_str(recipient.trim()).map_err(|_| Error::InvalidKey)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let encryptor = age::Encryptor::with_recipients(
+        recipients
+            .iter()
+            .map(|recipient| recipient as &dyn age::Recipient),
+    )
+    .map_err(Error::Encrypt)?;
+    let mut ciphertext = Vec::new();
+    let mut writer = encryptor.wrap_output(&mut ciphertext).map_err(Error::Io)?;
+    writer.write_all(plaintext).map_err(Error::Io)?;
+    writer.finish().map_err(Error::Io)?;
+    Ok(ciphertext)
+}
+
 pub fn decrypt(identity: &str, ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
     let identity = parse_identity(identity)?;
     age::decrypt(&identity, ciphertext).map_err(Error::Decrypt)

@@ -91,3 +91,31 @@ fn the_passphrase_layer_uses_a_fixed_scrypt_work_factor_so_any_device_can_read_i
         .unwrap();
     assert!(stanza.ends_with(" 16"), "{stanza}");
 }
+
+#[test]
+fn text_encrypted_for_a_member_and_the_rescue_key_decrypts_with_either() {
+    let member = pli_crypto::generate_identity();
+    let rescue = pli_crypto::generate_identity();
+    let stranger = pli_crypto::generate_identity();
+
+    let ciphertext =
+        pli_crypto::encrypt_for(&[&member.public, &rescue.public], b"identifiants FTP").unwrap();
+
+    assert_eq!(
+        pli_crypto::decrypt(&member.secret, &ciphertext).unwrap(),
+        b"identifiants FTP"
+    );
+    assert_eq!(
+        pli_crypto::decrypt(&rescue.secret, &ciphertext).unwrap(),
+        b"identifiants FTP"
+    );
+    assert!(pli_crypto::decrypt(&stranger.secret, &ciphertext).is_err());
+}
+
+#[test]
+fn encrypting_for_a_list_holding_an_invalid_key_fails() {
+    let member = pli_crypto::generate_identity();
+
+    assert!(pli_crypto::encrypt_for(&[&member.public, "age1pq1nope"], b"x").is_err());
+    assert!(pli_crypto::encrypt_for(&[], b"x").is_err());
+}
