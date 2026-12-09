@@ -139,7 +139,7 @@ PLI_S3_ENDPOINT=http://localhost:8333 PLI_S3_BUCKET=pli-files PLI_S3_REGION=us-e
 | `PLI_METRICS_ADDRESS` | none | Opens a second listener, such as `0.0.0.0:9100`, that serves Prometheus counters on `GET /metrics`. Keep it off the public network. |
 | `PLI_SENTRY_DSN` | none | Sends errors and panics to Sentry. Without it nothing is sent, even if `SENTRY_DSN` is set. |
 
-Counters: `pli_secrets_created_total{origin="team"|"anonymous"}`, `pli_secrets_read_total`, `pli_secrets_expired_total`, `pli_anonymous_bytes_total`. They reset on restart.
+Counters: `pli_secrets_created_total{origin="team"|"anonymous"}`, `pli_secrets_read_total`, `pli_secrets_expired_total`, `pli_anonymous_bytes_total`, `pli_drops_received_total`. They reset on restart.
 
 ## Example deployment
 

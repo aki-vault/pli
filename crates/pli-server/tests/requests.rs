@@ -73,7 +73,7 @@ async fn a_request_takes_one_drop_that_its_member_reads_back() {
 async fn an_anonymous_visitor_cannot_create_a_request() {
     let server = TeamServer::start().await;
 
-    let created = request(&server, ("x-nobody", "1"), "expires=1w").await;
+    let created = request(&server, ("x-nobody", "1"), "expires=1w&label=FTP").await;
 
     assert_eq!(created.status, StatusCode::FORBIDDEN);
 }
@@ -83,13 +83,13 @@ async fn a_member_creates_requests_only_once_they_have_a_key() {
     let server = TeamServer::start().await;
     let bob = server.session(BOB).await;
 
-    let created = request(&server, ("cookie", &bob), "expires=1w").await;
+    let created = request(&server, ("cookie", &bob), "expires=1w&label=FTP").await;
 
     assert_eq!(created.status, StatusCode::CONFLICT);
 }
 
 async fn filled_request(server: &TeamServer, session: &str) -> String {
-    let id = request(server, ("cookie", session), "expires=1d")
+    let id = request(server, ("cookie", session), "expires=1d&label=FTP")
         .await
         .body;
     assert_eq!(fill(server, &id, DROP).await, StatusCode::NO_CONTENT);
@@ -173,7 +173,9 @@ async fn the_member_deletes_a_drop_before_its_seven_days() {
 async fn a_deleted_request_no_longer_takes_a_drop() {
     let server = TeamServer::start().await;
     let bob = member_with_key(&server, BOB).await;
-    let id = request(&server, ("cookie", &bob), "expires=1d").await.body;
+    let id = request(&server, ("cookie", &bob), "expires=1d&label=FTP")
+        .await
+        .body;
 
     let deleted = delete(&server, &bob, &id).await;
     let filled = fill(&server, &id, DROP).await;
@@ -273,4 +275,28 @@ async fn the_requests_page_lists_the_member_requests_and_what_became_of_them() {
     assert!(!page.body.contains(&format!("data-read=\"{waiting}\"")));
     assert!(!page.body.contains("Clé SSH"));
     assert_eq!(anonymous.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_request_needs_a_label() {
+    let server = TeamServer::start().await;
+    let bob = member_with_key(&server, BOB).await;
+
+    let unlabelled = request(&server, ("cookie", &bob), "expires=1w").await;
+    let blank = request(&server, ("cookie", &bob), "expires=1w&label=%20%20").await;
+
+    assert_eq!(unlabelled.status, StatusCode::BAD_REQUEST);
+    assert_eq!(blank.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_metrics_count_drops_without_naming_any() {
+    let server = TeamServer::start().await;
+    let bob = member_with_key(&server, BOB).await;
+    let id = filled_request(&server, &bob).await;
+
+    let scraped = server.scrape().await;
+
+    assert!(scraped.body.contains("pli_drops_received_total 1"));
+    assert!(!scraped.body.contains(&id));
 }

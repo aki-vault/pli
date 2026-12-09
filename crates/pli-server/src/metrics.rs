@@ -15,6 +15,7 @@ pub struct Metrics {
     anonymous_bytes: AtomicU64,
     read: AtomicU64,
     expired: AtomicU64,
+    drops: AtomicU64,
 }
 
 fn add(counter: &AtomicU64, amount: usize) {
@@ -39,6 +40,10 @@ impl Metrics {
         add(&self.expired, secrets);
     }
 
+    pub(crate) fn drop_received(&self) {
+        add(&self.drops, 1);
+    }
+
     fn render(&self) -> String {
         let value = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         format!(
@@ -50,12 +55,15 @@ impl Metrics {
              # TYPE pli_secrets_expired_total counter\n\
              pli_secrets_expired_total {}\n\
              # TYPE pli_anonymous_bytes_total counter\n\
-             pli_anonymous_bytes_total {}\n",
+             pli_anonymous_bytes_total {}\n\
+             # TYPE pli_drops_received_total counter\n\
+             pli_drops_received_total {}\n",
             value(&self.team_created),
             value(&self.anonymous_created),
             value(&self.read),
             value(&self.expired),
             value(&self.anonymous_bytes),
+            value(&self.drops),
         )
     }
 }

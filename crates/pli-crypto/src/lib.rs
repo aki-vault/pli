@@ -130,9 +130,7 @@ fn parse_identity(identity: &str) -> Result<age::pq::Identity, Error> {
 }
 
 pub fn encrypt(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
-    let recipient =
-        age::pq::Recipient::from_str(recipient.trim()).map_err(|_| Error::InvalidKey)?;
-    age::encrypt(&recipient, plaintext).map_err(Error::Encrypt)
+    encrypt_for(&[recipient], plaintext)
 }
 
 pub fn encrypt_for(recipients: &[&str], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
