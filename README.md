@@ -190,6 +190,19 @@ location / {
 
 Pli sets its own security headers (CSP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on pages and API). The proxy does not need to add them.
 
+## Command line
+
+`pli` sends and reads links from a terminal, with the same encryption as the browser. Binaries for Linux and macOS are attached to each release, or build it with `cargo build --release -p pli-cli`.
+
+```sh
+export PLI_SERVER=https://vault.example.com
+pli send .env                     # prints a one-time link
+echo 'hunter2' | pli send --expires 1d --passphrase
+pli get 'https://vault.example.com/s/<id>#<key>' -o .env
+```
+
+`pli send` creates an anonymous text share, so the server's anonymous limits apply (10 KB by default), and a file is sent as text. `--passphrase` asks for the passphrase on the terminal, never as an argument. `pli get` reads text shares and team file shares and decrypts files as they download, so a 5 GB file does not need 5 GB of memory. It writes to standard output, where a download cut halfway leaves what was already decrypted. With `-o`, the file only appears once it is complete, readable by you alone.
+
 ## Reading a secret without a browser
 
 A link looks like `https://vault.example.com/s/<id>#<key>`, or `#p.<key>` when a passphrase protects it. Put the key (the part after `#`, or after `#p.`) in a file:

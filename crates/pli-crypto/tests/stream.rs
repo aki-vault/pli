@@ -48,3 +48,34 @@ fn an_empty_file_still_encrypts() {
         b""
     );
 }
+
+#[test]
+fn a_streamed_file_decrypts_from_a_reader() {
+    let identity = pli_crypto::generate_identity();
+    let plaintext = sample(3 * MIB + 12_345);
+    let mut encryptor = StreamEncryptor::new(&identity.public).unwrap();
+    let mut ciphertext = encryptor.push(&plaintext).unwrap();
+    ciphertext.extend(encryptor.finish().unwrap());
+
+    let mut decrypted = Vec::new();
+    std::io::Read::read_to_end(
+        &mut pli_crypto::decrypt_reader(&identity.secret, ciphertext.as_slice()).unwrap(),
+        &mut decrypted,
+    )
+    .unwrap();
+
+    assert_eq!(decrypted, plaintext);
+}
+
+#[test]
+fn a_truncated_stream_fails_instead_of_ending_early() {
+    let identity = pli_crypto::generate_identity();
+    let mut encryptor = StreamEncryptor::new(&identity.public).unwrap();
+    let mut ciphertext = encryptor.push(&sample(MIB)).unwrap();
+    ciphertext.extend(encryptor.finish().unwrap());
+    ciphertext.truncate(ciphertext.len() - 100);
+
+    let mut reader = pli_crypto::decrypt_reader(&identity.secret, ciphertext.as_slice()).unwrap();
+
+    assert!(std::io::Read::read_to_end(&mut reader, &mut Vec::new()).is_err());
+}

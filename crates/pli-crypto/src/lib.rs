@@ -115,7 +115,11 @@ pub fn generate_identity() -> Identity {
 }
 
 pub fn is_valid_identity(identity: &str) -> bool {
-    age::pq::Identity::from_str(identity.trim()).is_ok()
+    parse_identity(identity).is_ok()
+}
+
+fn parse_identity(identity: &str) -> Result<age::pq::Identity, Error> {
+    age::pq::Identity::from_str(identity.trim()).map_err(|_| Error::InvalidKey)
 }
 
 pub fn encrypt(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
@@ -125,8 +129,15 @@ pub fn encrypt(recipient: &str, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 pub fn decrypt(identity: &str, ciphertext: &[u8]) -> Result<Vec<u8>, Error> {
-    let identity = age::pq::Identity::from_str(identity.trim()).map_err(|_| Error::InvalidKey)?;
+    let identity = parse_identity(identity)?;
     age::decrypt(&identity, ciphertext).map_err(Error::Decrypt)
+}
+
+pub fn decrypt_reader<R: io::Read>(identity: &str, ciphertext: R) -> Result<impl io::Read, Error> {
+    let identity = parse_identity(identity)?;
+    age::Decryptor::new(ciphertext)
+        .and_then(|decryptor| decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)))
+        .map_err(Error::Decrypt)
 }
 
 pub fn encrypt_with_passphrase(
