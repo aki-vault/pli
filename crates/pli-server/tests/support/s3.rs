@@ -2,6 +2,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::extract::{Path, Query, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -34,6 +35,7 @@ impl FakeS3 {
         let bucket = Shared::default();
         let routes = Router::new()
             .route("/{bucket}/{key}", any(object))
+            .layer(DefaultBodyLimit::disable())
             .with_state(bucket.clone());
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         FakeS3 { endpoint, bucket }

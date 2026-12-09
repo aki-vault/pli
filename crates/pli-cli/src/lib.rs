@@ -4,8 +4,16 @@ use serde::Deserialize;
 use std::fmt;
 use std::io::{self, Write};
 
+mod drops;
+mod team;
+mod upload;
+
+pub use drops::{DropLink, get_drop, import_key};
+pub use team::{Keychain, Member, Session, Tokens, Verification, login, logout, request};
+pub use upload::send_file;
+
 const PROTECTED: &str = "p.";
-const SHARE_PATH: &str = "/s/";
+pub(crate) const SHARE_PATH: &str = "/s/";
 const VERIFIER_HEADER: &str = "Pli-Verifier";
 const HEX_RADIX: u32 = 16;
 
@@ -15,6 +23,8 @@ pub enum Expiry {
     Hour,
     #[value(name = "1d")]
     Day,
+    #[value(name = "1w")]
+    Week,
 }
 
 impl Expiry {
@@ -22,6 +32,7 @@ impl Expiry {
         match self {
             Expiry::Hour => "1h",
             Expiry::Day => "1d",
+            Expiry::Week => "1w",
         }
     }
 }
@@ -35,6 +46,17 @@ pub enum Error {
     AnonymousClosed,
     TooLarge,
     TooManyShares,
+    NoTeamLogin,
+    Provider(String),
+    LoginDenied,
+    LoginExpired,
+    NotLoggedIn,
+    SessionExpired,
+    NotAMember,
+    NoMemberKey,
+    Keychain(String),
+    UploadFailed,
+    FileTooLarge,
     Status(StatusCode),
     UnexpectedAnswer,
     Http(reqwest::Error),
@@ -54,6 +76,19 @@ impl fmt::Display for Error {
             Error::AnonymousClosed => f.write_str("anonymous sharing is closed on this server"),
             Error::TooLarge => f.write_str("too large for an anonymous share"),
             Error::TooManyShares => f.write_str("too many anonymous shares, try again later"),
+            Error::NoTeamLogin => f.write_str("this server has no team login"),
+            Error::Provider(e) => write!(f, "the identity provider refused the login: {e}"),
+            Error::LoginDenied => f.write_str("the login was denied"),
+            Error::LoginExpired => f.write_str("the login code expired, run pli login again"),
+            Error::NotLoggedIn => f.write_str("not logged in, run pli login first"),
+            Error::SessionExpired => f.write_str("your session expired, run pli login again"),
+            Error::NotAMember => f.write_str("this account is not in the team"),
+            Error::NoMemberKey => {
+                f.write_str("create your member key in the browser first (Ma clé)")
+            }
+            Error::Keychain(e) => write!(f, "cannot use the system keychain: {e}"),
+            Error::UploadFailed => f.write_str("the upload kept failing, try again later"),
+            Error::FileTooLarge => f.write_str("files are limited to 5 GB"),
             Error::Status(status) => write!(f, "the server answered {status}"),
             Error::UnexpectedAnswer => f.write_str("the server sent an unexpected answer"),
             Error::Http(e) => write!(f, "cannot reach the server: {e}"),
@@ -112,6 +147,7 @@ impl Link {
 pub enum Received {
     Text,
     File { name: String, left: i64 },
+    DroppedFile { name: String },
 }
 
 #[derive(Deserialize)]
@@ -152,9 +188,37 @@ pub fn send(
     expires: Expiry,
     passphrase: Option<&str>,
 ) -> Result<String, Error> {
-    let server = server.trim_end_matches('/');
+    send_text(
+        team::server_root(server),
+        None,
+        plaintext,
+        expires,
+        passphrase,
+    )
+}
+
+pub fn send_as(
+    member: &Member,
+    plaintext: &[u8],
+    expires: Expiry,
+    passphrase: Option<&str>,
+) -> Result<String, Error> {
+    send_text(&member.server, Some(member), plaintext, expires, passphrase)
+}
+
+fn send_text(
+    server: &str,
+    member: Option<&Member>,
+    plaintext: &[u8],
+    expires: Expiry,
+    passphrase: Option<&str>,
+) -> Result<String, Error> {
     let identity = pli_crypto::generate_identity();
     let request = Client::new().post(format!("{server}/api/secrets?expires={}", expires.as_str()));
+    let request = match member {
+        Some(member) => member.authorize(request)?,
+        None => request,
+    };
     let (request, ciphertext, prefix) = match passphrase {
         Some(passphrase) => {
             let token = pli_crypto::passphrase_token(&identity.secret, passphrase);
@@ -174,8 +238,10 @@ pub fn send(
         ),
     };
     let response = request.body(ciphertext).send()?;
-    if response.status() != StatusCode::CREATED {
-        return Err(refusal(response.status()));
+    match response.status() {
+        StatusCode::CREATED => {}
+        status if member.is_some() => return Err(team::member_refusal(status)),
+        status => return Err(refusal(status)),
     }
     let id = response.text()?;
     Ok(format!(
@@ -226,18 +292,23 @@ fn download(link: &Link, output: &mut impl Write) -> Result<Received, Error> {
         status => return Err(Error::Status(status)),
     }
     let file: FileLink = response.json()?;
-    let name = pli_crypto::decrypt(&link.key, &unhex(&file.name)?)?;
-    let stored = Client::builder()
-        .timeout(None)
-        .build()?
-        .get(&file.url)
-        .send()?;
+    Ok(Received::File {
+        name: fetch_decrypted(&file.url, &file.name, &link.key, output)?,
+        left: file.left,
+    })
+}
+
+pub(crate) fn fetch_decrypted(
+    url: &str,
+    encrypted_name: &str,
+    key: &str,
+    output: &mut impl Write,
+) -> Result<String, Error> {
+    let name = pli_crypto::decrypt(key, &unhex(encrypted_name)?)?;
+    let stored = Client::builder().timeout(None).build()?.get(url).send()?;
     if !stored.status().is_success() {
         return Err(Error::Status(stored.status()));
     }
-    io::copy(&mut pli_crypto::decrypt_reader(&link.key, stored)?, output)?;
-    Ok(Received::File {
-        name: String::from_utf8_lossy(&name).into_owned(),
-        left: file.left,
-    })
+    io::copy(&mut pli_crypto::decrypt_reader(key, stored)?, output)?;
+    Ok(String::from_utf8_lossy(&name).into_owned())
 }

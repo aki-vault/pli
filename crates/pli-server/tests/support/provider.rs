@@ -54,6 +54,7 @@ pub const CLIENT: Account = Account {
 };
 
 pub const OUTAGE_TOKEN: &str = "outage";
+pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 pub struct Grant {
     account: Account,
@@ -61,10 +62,19 @@ pub struct Grant {
     challenge: String,
 }
 
+pub struct Device {
+    user_code: String,
+    account: Option<Account>,
+    polled: bool,
+    offline: bool,
+}
+
 #[derive(Default)]
 pub struct Ledger {
     codes: HashMap<String, Grant>,
     tokens: HashMap<String, Account>,
+    devices: HashMap<String, Device>,
+    refresh_tokens: HashMap<String, Account>,
     issued: u32,
 }
 
@@ -87,6 +97,7 @@ impl Provider {
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/jwks", get(jwks))
             .route("/token", post(token))
+            .route("/device", post(device))
             .route("/userinfo", get(userinfo))
             .with_state(provider.clone());
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
@@ -114,6 +125,41 @@ impl Provider {
         code
     }
 
+    pub fn approve(&self, user_code: &str, account: Account) {
+        let mut ledger = self.ledger.lock().unwrap();
+        let device = ledger
+            .devices
+            .values_mut()
+            .find(|device| device.user_code == user_code)
+            .unwrap_or_else(|| panic!("no device waits for {user_code}"));
+        device.account = Some(account);
+    }
+
+    pub fn revoke(&self, token: &str) {
+        self.ledger.lock().unwrap().tokens.remove(token);
+    }
+
+    fn issue(&self, prefix: &str) -> String {
+        let mut ledger = self.ledger.lock().unwrap();
+        ledger.issued += 1;
+        format!("{prefix}-{}", ledger.issued)
+    }
+
+    fn tokens(&self, account: Account, offline: bool) -> serde_json::Value {
+        let refresh_token = offline.then(|| {
+            let token = self.issue("refresh");
+            let mut ledger = self.ledger.lock().unwrap();
+            ledger.refresh_tokens.insert(token.clone(), account);
+            token
+        });
+        json!({
+            "access_token": self.access_token(account),
+            "refresh_token": refresh_token,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        })
+    }
+
     pub fn access_token(&self, account: Account) -> String {
         let mut ledger = self.ledger.lock().unwrap();
         ledger.issued += 1;
@@ -129,6 +175,7 @@ pub async fn discovery(State(provider): State<Provider>) -> Json<serde_json::Val
         "issuer": url,
         "authorization_endpoint": format!("{url}/authorize"),
         "token_endpoint": format!("{url}/token"),
+        "device_authorization_endpoint": format!("{url}/device"),
         "userinfo_endpoint": format!("{url}/userinfo"),
         "jwks_uri": format!("{url}/jwks"),
         "response_types_supported": ["code"],
@@ -143,16 +190,88 @@ pub async fn jwks(State(provider): State<Provider>) -> Json<CoreJsonWebKeySet> {
     ]))
 }
 
+type TokenReply = Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)>;
+
+fn oauth_error(error: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": error })))
+}
+
+pub async fn device(
+    State(provider): State<Provider>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Json<serde_json::Value> {
+    assert_eq!(form["client_id"], CLIENT_ID);
+    let device_code = provider.issue("device");
+    let user_code = provider.issue("USER");
+    let offline = form["scope"]
+        .split(' ')
+        .any(|scope| scope == "offline_access");
+    let device = Device {
+        user_code: user_code.clone(),
+        account: None,
+        polled: false,
+        offline,
+    };
+    provider
+        .ledger
+        .lock()
+        .unwrap()
+        .devices
+        .insert(device_code.clone(), device);
+    let url = &provider.url;
+    Json(json!({
+        "device_code": device_code,
+        "user_code": user_code,
+        "verification_uri": format!("{url}/device"),
+        "verification_uri_complete": format!("{url}/device?code={user_code}"),
+        "expires_in": 600,
+        "interval": 0,
+    }))
+}
+
 pub async fn token(
     State(provider): State<Provider>,
     Form(form): Form<HashMap<String, String>>,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let invalid_grant = || {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "invalid_grant" })),
-        )
-    };
+) -> TokenReply {
+    match form.get("grant_type").map(String::as_str) {
+        Some(DEVICE_GRANT) => device_token(&provider, &form),
+        Some("refresh_token") => refreshed_token(&provider, &form),
+        _ => code_token(&provider, &form),
+    }
+}
+
+fn device_token(provider: &Provider, form: &HashMap<String, String>) -> TokenReply {
+    assert_eq!(form["client_id"], CLIENT_ID);
+    let mut ledger = provider.ledger.lock().unwrap();
+    let device = ledger
+        .devices
+        .get_mut(&form["device_code"])
+        .ok_or_else(|| oauth_error("invalid_grant"))?;
+    if !std::mem::replace(&mut device.polled, true) {
+        return Err(oauth_error("authorization_pending"));
+    }
+    let account = device
+        .account
+        .ok_or_else(|| oauth_error("authorization_pending"))?;
+    let offline = device.offline;
+    ledger.devices.remove(&form["device_code"]);
+    drop(ledger);
+    Ok(Json(provider.tokens(account, offline)))
+}
+
+fn refreshed_token(provider: &Provider, form: &HashMap<String, String>) -> TokenReply {
+    let account = provider
+        .ledger
+        .lock()
+        .unwrap()
+        .refresh_tokens
+        .remove(&form["refresh_token"])
+        .ok_or_else(|| oauth_error("invalid_grant"))?;
+    Ok(Json(provider.tokens(account, true)))
+}
+
+fn code_token(provider: &Provider, form: &HashMap<String, String>) -> TokenReply {
+    let invalid_grant = || oauth_error("invalid_grant");
     let grant = provider
         .ledger
         .lock()

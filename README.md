@@ -67,7 +67,7 @@ IPv6 clients are counted per `/64`. The counter lives in memory: it resets on re
 
 ### Team login (OIDC)
 
-Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anonymous only and `/auth/*`, `/shares`, `/key` and `/requests` do not exist.
+Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anonymous only and `/auth/*`, `/shares`, `/key`, `/requests` and `/api/oidc` do not exist.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -81,6 +81,8 @@ Setting `PLI_OIDC_ISSUER` turns on team login. Without it, the instance is anony
 Generate the rescue key with `age-keygen -pq` (age 1.3 or later) and give Pli only the public key it prints.
 
 Register `PLI_PUBLIC_URL` followed by `/auth/callback` as the redirect URI. Pli asks for the `openid`, `profile` and `email` scopes and reads group membership from a `groups` claim in the userinfo response. That claim name cannot be changed yet. Session cookies are marked `Secure` when `PLI_PUBLIC_URL` starts with `https://`.
+
+`pli login` reuses the same client through the device authorization grant (RFC 8628), so the client must be public. It finds the issuer and client id at `/api/oidc`. On the provider, allow the device code and refresh token grants for the client and map the `offline_access` scope, or the session ends when the first access token expires. With Authentik, also set a device code flow on the brand.
 
 ### Mail
 
@@ -208,7 +210,20 @@ echo 'hunter2' | pli send --expires 1d --passphrase
 pli get 'https://vault.example.com/s/<id>#<key>' -o .env
 ```
 
-`pli send` creates an anonymous text share, so the server's anonymous limits apply (10 KB by default), and a file is sent as text. `--passphrase` asks for the passphrase on the terminal, never as an argument. `pli get` reads text and file shares and decrypts files as they download, so a 5 GB file does not need 5 GB of memory. It writes to standard output, where a download cut halfway leaves what was already decrypted. With `-o`, the file only appears once it is complete, readable by you alone.
+Without `pli login`, `pli send` creates an anonymous text share, so the server's anonymous limits apply (10 KB by default), and a file is sent as text. `--passphrase` asks for the passphrase on the terminal, never as an argument. `pli get` reads text and file shares and decrypts files as they download, so a 5 GB file does not need 5 GB of memory. It writes to standard output, where a download cut halfway leaves what was already decrypted. With `-o`, the file only appears once it is complete, readable by you alone.
+
+Team members log in once and then send and ask as themselves:
+
+```sh
+pli login                         # prints an address and a code to confirm in the browser
+pli send dump.sql.gz --expires 1w # a file of up to 5 GB, sent in 16 MiB parts
+pli request "FTP access"          # prints the drop link to send to a client
+pli import-key backup.age         # the key backup exported to your password manager
+pli get 'https://vault.example.com/d/<id>' -o access.txt
+pli logout
+```
+
+The session is kept in the system keychain (Keychain on macOS, Secret Service on Linux), never in a plain file. A member's text and file shares get read receipts like those sent from the browser. `pli import-key` checks the backup with its passphrase and keeps it, still encrypted, in `~/.config/pli/key.age`. Reading a drop asks for that passphrase again. A member key is only created in the browser, on the "My key" page.
 
 ## Reading a secret without a browser
 
