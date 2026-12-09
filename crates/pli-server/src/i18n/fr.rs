@@ -77,6 +77,13 @@ pub const MESSAGES: Messages = Messages {
     regenerate: "Créer une nouvelle clé",
     regenerate_warning: "Une nouvelle clé remplace l'actuelle : vos dépôts en attente ne seront plus lisibles que par la clé de secours de l'équipe.",
     regenerate_confirm: "J'ai compris, remplacer ma clé",
+    drop_title: "Déposer un secret",
+    drop_intro: "Collez le texte demandé. Il est chiffré dans votre navigateur avant l'envoi : seule l'équipe qui vous l'a demandé pourra le lire.",
+    drop_for: "Demande :",
+    drop_send: "Envoyer chiffré",
+    drop_done_title: "Dépôt envoyé",
+    drop_done: "Votre texte est arrivé chiffré. Ce lien ne sert plus : vous pouvez le jeter.",
+    drop_closed: "Ce lien de dépôt ne sert plus : il a déjà été utilisé, il a expiré ou la demande a été annulée. Demandez un nouveau lien à votre contact.",
     script: ScriptMessages {
         create_failed: "Le secret n'a pas pu être créé. Réessayez.",
         password_failed: "Le mot de passe n'a pas pu être généré. Réessayez.",
@@ -109,5 +116,6 @@ pub const MESSAGES: Messages = Messages {
         key_not_stored: "Ce navigateur n'a pas pu garder votre clé. Copiez la copie de secours dans 1Password puis importez-la.",
         import_failed: "Copie de secours illisible ou phrase de passe incorrecte.",
         import_other_key: "Cette copie de secours n'est pas celle de votre clé actuelle.",
+        drop_failed: "Le dépôt n'a pas pu être envoyé. Réessayez.",
     },
 };

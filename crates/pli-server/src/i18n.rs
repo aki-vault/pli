@@ -91,6 +91,13 @@ pub struct Messages {
     pub regenerate: &'static str,
     pub regenerate_warning: &'static str,
     pub regenerate_confirm: &'static str,
+    pub drop_title: &'static str,
+    pub drop_intro: &'static str,
+    pub drop_for: &'static str,
+    pub drop_send: &'static str,
+    pub drop_done_title: &'static str,
+    pub drop_done: &'static str,
+    pub drop_closed: &'static str,
     pub script: ScriptMessages,
 }
 
@@ -127,6 +134,7 @@ pub struct ScriptMessages {
     pub key_not_stored: &'static str,
     pub import_failed: &'static str,
     pub import_other_key: &'static str,
+    pub drop_failed: &'static str,
 }
 
 impl Language {

@@ -29,6 +29,7 @@ pub struct OidcConfig {
     pub public_url: String,
     pub group: String,
     pub admin_group: Option<String>,
+    pub rescue_key: String,
 }
 
 pub struct Oidc {
@@ -36,6 +37,7 @@ pub struct Oidc {
     http: reqwest::Client,
     group: String,
     admin_group: Option<String>,
+    pub(crate) rescue_key: String,
     pub(crate) secure_cookies: bool,
 }
 
@@ -79,6 +81,7 @@ impl Oidc {
             http,
             group: config.group,
             admin_group: config.admin_group,
+            rescue_key: config.rescue_key,
             secure_cookies: public_url.starts_with("https://"),
         })
     }

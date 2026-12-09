@@ -51,6 +51,14 @@ fn site() -> Result<Site, String> {
     })
 }
 
+fn rescue_key(lead: &str) -> Result<String, String> {
+    let key = required("PLI_RESCUE_KEY", lead)?;
+    if !pli_crypto::is_valid_recipient(&key) {
+        return Err("PLI_RESCUE_KEY must be an age public key (age1pq1…)".to_string());
+    }
+    Ok(key.trim().to_string())
+}
+
 fn oidc_config() -> Result<Option<OidcConfig>, String> {
     const ISSUER: &str = "PLI_OIDC_ISSUER";
     only_with(
@@ -60,6 +68,7 @@ fn oidc_config() -> Result<Option<OidcConfig>, String> {
             "PLI_OIDC_CLIENT_SECRET",
             "PLI_OIDC_GROUP",
             "PLI_OIDC_ADMIN_GROUP",
+            "PLI_RESCUE_KEY",
         ],
     )?;
     let Some(issuer) = var(ISSUER) else {
@@ -72,6 +81,7 @@ fn oidc_config() -> Result<Option<OidcConfig>, String> {
         public_url: required("PLI_PUBLIC_URL", ISSUER)?,
         group: required("PLI_OIDC_GROUP", ISSUER)?,
         admin_group: var("PLI_OIDC_ADMIN_GROUP"),
+        rescue_key: rescue_key(ISSUER)?,
     }))
 }
 

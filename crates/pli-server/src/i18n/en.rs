@@ -77,6 +77,13 @@ pub const MESSAGES: Messages = Messages {
     regenerate: "Create a new key",
     regenerate_warning: "A new key replaces the current one: your pending drops will only be readable with the team's backup key.",
     regenerate_confirm: "I understand, replace my key",
+    drop_title: "Send a secret",
+    drop_intro: "Paste the requested text. It is encrypted in your browser before it leaves: only the team that asked for it can read it.",
+    drop_for: "Request:",
+    drop_send: "Send encrypted",
+    drop_done_title: "Drop sent",
+    drop_done: "Your text arrived encrypted. This link no longer works: you can discard it.",
+    drop_closed: "This drop link no longer works: it was already used, it expired, or the request was cancelled. Ask your contact for a new link.",
     script: ScriptMessages {
         create_failed: "The secret could not be created. Please try again.",
         password_failed: "The password could not be generated. Please try again.",
@@ -109,5 +116,6 @@ pub const MESSAGES: Messages = Messages {
         key_not_stored: "This browser could not keep your key. Copy the backup into 1Password, then import it.",
         import_failed: "Unreadable backup copy or wrong passphrase.",
         import_other_key: "This backup copy is not the one for your current key.",
+        drop_failed: "The drop could not be sent. Try again.",
     },
 };

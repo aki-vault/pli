@@ -564,6 +564,23 @@ impl Store {
             .optional()
     }
 
+    pub(crate) fn open_request(
+        &self,
+        id: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<(Option<String>, String)>> {
+        self.conn()
+            .query_row(
+                "SELECT requests.label, member_keys.public_key FROM requests
+                 JOIN member_keys ON member_keys.subject = requests.owner
+                 WHERE requests.id = ?1 AND received_at IS NULL AND destroyed_at IS NULL
+                   AND expires_at > ?2",
+                params![id, now],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+    }
+
     pub(crate) fn request_drop(
         &self,
         id: &str,

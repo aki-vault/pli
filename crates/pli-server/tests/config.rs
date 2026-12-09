@@ -5,6 +5,10 @@ use tempfile::TempDir;
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const ABUSE: (&str, &str) = ("PLI_ABUSE_CONTACT", "abus@vault.example");
+const TEAM_ISSUER: (&str, &str) = ("PLI_OIDC_ISSUER", "https://id.example/");
+const TEAM_CLIENT: (&str, &str) = ("PLI_OIDC_CLIENT_ID", "pli");
+const TEAM_URL: (&str, &str) = ("PLI_PUBLIC_URL", "https://vault.example");
+const TEAM_GROUP: (&str, &str) = ("PLI_OIDC_GROUP", "pli-equipe");
 
 fn exit_status(server: &mut Child, still_running: &str) -> ExitStatus {
     let started = Instant::now();
@@ -60,6 +64,22 @@ fn an_incomplete_configuration_stops_the_start_and_names_the_variable() {
             "PLI_SMTP_URL",
         ),
         (&[ABUSE, ("PLI_OIDC_CLIENT_ID", "pli")], "PLI_OIDC_ISSUER"),
+        (&[ABUSE, ("PLI_RESCUE_KEY", "age1pq1x")], "PLI_OIDC_ISSUER"),
+        (
+            &[ABUSE, TEAM_ISSUER, TEAM_CLIENT, TEAM_URL, TEAM_GROUP],
+            "PLI_RESCUE_KEY",
+        ),
+        (
+            &[
+                ABUSE,
+                TEAM_ISSUER,
+                TEAM_CLIENT,
+                TEAM_URL,
+                TEAM_GROUP,
+                ("PLI_RESCUE_KEY", "AGE-SECRET-KEY-PQ-1QQQQ"),
+            ],
+            "PLI_RESCUE_KEY",
+        ),
         (&[ABUSE, ("PLI_OIDC_GROUP", "team")], "PLI_OIDC_ISSUER"),
         (
             &[ABUSE, ("PLI_OIDC_ISSUER", "https://id.example/")],

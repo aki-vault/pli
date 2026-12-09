@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block content %}
+{% if let Some(request) = open %}
+<form id="drop" class="stack" data-member-key="{{ request.member_key }}" data-rescue-key="{{ request.rescue_key }}">
+  <div class="hero">
+    <h1>{{ t.drop_title }}</h1>
+    <p>{{ t.drop_intro }}</p>
+  </div>
+  <div class="card form">
+    {% if let Some(label) = request.label %}
+    <p class="lead">{{ t.drop_for }} <strong>{{ label }}</strong></p>
+    {% endif %}
+    <div class="editor">
+      <label class="sr" for="secret">{{ t.secret_label }}</label>
+      <textarea id="secret" name="secret" rows="8" required autocomplete="off" spellcheck="false" placeholder="{{ t.secret_label }}"></textarea>
+    </div>
+    <button type="submit" class="primary"><svg><use href="#i-lock"/></svg>{{ t.drop_send }}</button>
+  </div>
+</form>
+<section id="dropped" class="stack narrow" hidden>
+  <div class="card done">
+    <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
+    <h2>{{ t.drop_done_title }}</h2>
+    <p class="sub">{{ t.drop_done }}</p>
+  </div>
+</section>
+{% else %}
+<div class="stack narrow">
+  <div class="card notice"><svg class="notice-icon"><use href="#i-lock"/></svg><p>{{ t.drop_closed }}</p></div>
+</div>
+{% endif %}
+{% endblock %}

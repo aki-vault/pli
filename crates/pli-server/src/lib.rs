@@ -310,6 +310,7 @@ pub fn app(
         .route("/key", get(key_page))
         .route("/api/key", put(put_key))
         .route("/api/secrets/{id}", delete(delete_secret))
+        .route("/d/{id}", get(requests::drop_page))
         .route("/api/requests", post(requests::create_request))
         .route("/api/requests/{id}", delete(requests::delete_request))
         .route(

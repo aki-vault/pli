@@ -205,3 +205,34 @@ async fn a_drop_mails_the_member_who_asked_without_its_content() {
     assert!(!mail.data.contains("DROP-MARKER"));
     assert!(!mail.data.contains(&id));
 }
+
+#[tokio::test]
+async fn the_drop_page_encrypts_for_the_member_and_the_rescue_key_until_the_drop() {
+    let server = TeamServer::start().await;
+    let bob = server.session(BOB).await;
+    let key = pli_crypto::generate_identity();
+    server.put_key(("cookie", &bob), "", &key.public).await;
+    let id = request(
+        &server,
+        ("cookie", &bob),
+        "expires=1d&label=Acc%C3%A8s%20FTP",
+    )
+    .await
+    .body;
+
+    let open = server
+        .send(Method::GET, &format!("/d/{id}"), &[], b"")
+        .await;
+    fill(&server, &id, DROP).await;
+    let closed = server
+        .send(Method::GET, &format!("/d/{id}"), &[], b"")
+        .await;
+
+    assert_eq!(open.status, StatusCode::OK);
+    assert!(open.body.contains(&key.public));
+    assert!(open.body.contains(&server.rescue.public));
+    assert!(open.body.contains("Accès FTP"));
+    assert_eq!(closed.status, StatusCode::OK);
+    assert!(!closed.body.contains(&key.public));
+    assert!(!closed.body.contains("Accès FTP"));
+}

@@ -61,6 +61,7 @@ impl FileServer {
             public_url: "https://vault.example".to_string(),
             group: TEAM_GROUP.to_string(),
             admin_group: Some(ADMIN_GROUP.to_string()),
+            rescue_key: pli_crypto::generate_identity().public,
         })
         .await
         .unwrap();

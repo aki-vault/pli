@@ -44,6 +44,7 @@ pub struct TeamServer {
     pub metrics: Arc<Metrics>,
     pub app: Router,
     pub provider: Provider,
+    pub rescue: pli_crypto::Identity,
 }
 
 impl TeamServer {
@@ -54,6 +55,7 @@ impl TeamServer {
     pub async fn start_with(mailer: Option<Mailer>, anonymous: Anonymous) -> Self {
         let provider = Provider::start().await;
         let dir = TempDir::new().unwrap();
+        let rescue = pli_crypto::generate_identity();
         let store = Store::open(&dir.path().join("pli.db")).unwrap();
         let oidc = Oidc::discover(OidcConfig {
             issuer: provider.url.clone(),
@@ -62,6 +64,7 @@ impl TeamServer {
             public_url: "https://vault.example".to_string(),
             group: TEAM_GROUP.to_string(),
             admin_group: Some(ADMIN_GROUP.to_string()),
+            rescue_key: rescue.public.clone(),
         })
         .await
         .unwrap();
@@ -82,6 +85,7 @@ impl TeamServer {
             metrics,
             app,
             provider,
+            rescue,
         }
     }
 
