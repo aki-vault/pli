@@ -107,7 +107,10 @@ fn finished() -> Error {
 }
 
 pub fn generate_identity() -> Identity {
-    let identity = age::pq::Identity::generate();
+    identity_of(&age::pq::Identity::generate())
+}
+
+fn identity_of(identity: &age::pq::Identity) -> Identity {
     Identity {
         secret: identity.to_string().expose_secret().to_string(),
         public: identity.to_public().to_string(),
@@ -116,6 +119,10 @@ pub fn generate_identity() -> Identity {
 
 pub fn is_valid_identity(identity: &str) -> bool {
     parse_identity(identity).is_ok()
+}
+
+pub fn is_valid_recipient(recipient: &str) -> bool {
+    age::pq::Recipient::from_str(recipient.trim()).is_ok()
 }
 
 fn parse_identity(identity: &str) -> Result<age::pq::Identity, Error> {
@@ -145,9 +152,7 @@ pub fn encrypt_with_passphrase(
     passphrase: &str,
     plaintext: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let mut scrypt = age::scrypt::Recipient::new(passphrase.to_owned().into());
-    scrypt.set_work_factor(PASSPHRASE_WORK_FACTOR);
-    let inner = age::encrypt(&scrypt, plaintext).map_err(Error::Encrypt)?;
+    let inner = age::encrypt(&scrypt_recipient(passphrase), plaintext).map_err(Error::Encrypt)?;
     encrypt(recipient, &inner)
 }
 
@@ -157,9 +162,39 @@ pub fn decrypt_with_passphrase(
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let inner = decrypt(identity, ciphertext)?;
+    age::decrypt(&scrypt_identity(passphrase), &inner).map_err(Error::Decrypt)
+}
+
+pub fn encrypt_identity(secret: &str, passphrase: &str) -> Result<String, Error> {
+    let identity = identity_of(&parse_identity(secret)?);
+    let file = format!("# public key: {}\n{}\n", identity.public, identity.secret);
+    age::encrypt_and_armor(&scrypt_recipient(passphrase), file.as_bytes()).map_err(Error::Encrypt)
+}
+
+pub fn decrypt_identity(backup: &str, passphrase: &str) -> Result<Identity, Error> {
+    let file = age::decrypt(&scrypt_identity(passphrase), backup.trim().as_bytes())
+        .map_err(Error::Decrypt)?;
+    let secret = std::str::from_utf8(&file)
+        .ok()
+        .and_then(|text| {
+            text.lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with('#'))
+        })
+        .ok_or(Error::InvalidKey)?;
+    Ok(identity_of(&parse_identity(secret)?))
+}
+
+fn scrypt_recipient(passphrase: &str) -> age::scrypt::Recipient {
+    let mut scrypt = age::scrypt::Recipient::new(passphrase.to_owned().into());
+    scrypt.set_work_factor(PASSPHRASE_WORK_FACTOR);
+    scrypt
+}
+
+fn scrypt_identity(passphrase: &str) -> age::scrypt::Identity {
     let mut scrypt = age::scrypt::Identity::new(passphrase.to_owned().into());
     scrypt.set_max_work_factor(PASSPHRASE_WORK_FACTOR);
-    age::decrypt(&scrypt, &inner).map_err(Error::Decrypt)
+    scrypt
 }
 
 pub fn passphrase_token(identity: &str, passphrase: &str) -> String {

@@ -133,6 +133,11 @@ impl Store {
                  expires_at INTEGER NOT NULL,
                  downloads_left INTEGER NOT NULL,
                  released_until INTEGER NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS member_keys (
+                 subject TEXT PRIMARY KEY,
+                 public_key TEXT NOT NULL,
+                 created_at INTEGER NOT NULL
              ) STRICT;",
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -466,6 +471,33 @@ impl Store {
                 },
             )
             .optional()
+    }
+
+    pub(crate) fn member_key(&self, subject: &str) -> rusqlite::Result<Option<String>> {
+        self.conn()
+            .query_row(
+                "SELECT public_key FROM member_keys WHERE subject = ?1",
+                params![subject],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub(crate) fn set_member_key(
+        &self,
+        subject: &str,
+        public_key: &str,
+        replace: bool,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        let changed = self.conn().execute(
+            "INSERT INTO member_keys (subject, public_key, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (subject) DO UPDATE
+             SET public_key = excluded.public_key, created_at = excluded.created_at
+             WHERE ?4 OR public_key = excluded.public_key",
+            params![subject, public_key, now, replace],
+        )?;
+        Ok(changed == 1)
     }
 
     pub(crate) fn close_session(&self, verifier: &str) -> rusqlite::Result<()> {

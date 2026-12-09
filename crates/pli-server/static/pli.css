@@ -150,6 +150,11 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .warn { margin: 16px auto 0; max-width: 30em; font-size: 13px; color: var(--orange); }
 .warn svg { margin-right: 6px; vertical-align: -3px; }
 .left-warn { margin: 12px 0 0; max-width: none; }
+.lead { margin: 0; color: var(--sec); }
+.confirm { display: grid; gap: 14px; }
+.confirm .warn { margin: 0; max-width: none; }
+.mono { font: 13px var(--mono); text-overflow: ellipsis; }
+button.secondary { border: 0; background: none; }
 .file-input { height: auto; padding: 11px 14px; font-size: 14px; }
 
 .env-icon { width: 76px; height: 76px; margin: 0 auto; border-radius: 22px; display: grid; place-items: center; background: linear-gradient(160deg, #3a8bff, #5e5ce6); box-shadow: 0 12px 28px -10px rgba(94, 92, 230, 0.55); }

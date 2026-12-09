@@ -29,7 +29,7 @@
 {% endfor %}
 </nav>
 {% if member %}
-<p class="account"><a href="/shares">{{ t.my_shares }}</a> <a href="/auth/logout">{{ t.log_out }}</a></p>
+<p class="account"><a href="/shares">{{ t.my_shares }}</a> <a href="/key">{{ t.my_key }}</a> <a href="/auth/logout">{{ t.log_out }}</a></p>
 {% else if login %}
 <p class="account"><a href="/auth/login">{{ t.log_in }}</a></p>
 {% endif %}

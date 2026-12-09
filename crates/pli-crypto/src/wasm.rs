@@ -106,3 +106,15 @@ pub fn token_verifier(token: &str) -> String {
 pub fn generate_password(length: usize) -> Result<String, JsError> {
     crate::generate_password(length).map_err(js_err)
 }
+
+#[wasm_bindgen]
+pub fn encrypt_identity(secret: &str, passphrase: &str) -> Result<String, JsError> {
+    crate::encrypt_identity(secret, passphrase).map_err(js_err)
+}
+
+#[wasm_bindgen]
+pub fn decrypt_identity(backup: &str, passphrase: &str) -> Result<Vec<String>, JsError> {
+    crate::decrypt_identity(backup, passphrase)
+        .map(|identity| vec![identity.secret, identity.public])
+        .map_err(js_err)
+}

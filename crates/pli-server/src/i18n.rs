@@ -76,6 +76,19 @@ pub struct Messages {
     pub mail_expired_body: &'static str,
     pub mail_destroyed_subject: &'static str,
     pub mail_destroyed_body: &'static str,
+    pub my_key: &'static str,
+    pub key_intro: &'static str,
+    pub public_key: &'static str,
+    pub passphrase_again: &'static str,
+    pub key_passphrase_note: &'static str,
+    pub create_key: &'static str,
+    pub backup_label: &'static str,
+    pub backup_note: &'static str,
+    pub import_note: &'static str,
+    pub import_key: &'static str,
+    pub regenerate: &'static str,
+    pub regenerate_warning: &'static str,
+    pub regenerate_confirm: &'static str,
     pub script: ScriptMessages,
 }
 
@@ -106,6 +119,12 @@ pub struct ScriptMessages {
     pub upload_retrying: &'static str,
     pub downloading: &'static str,
     pub browser_unsupported: &'static str,
+    pub passphrases_differ: &'static str,
+    pub key_failed: &'static str,
+    pub key_conflict: &'static str,
+    pub key_not_stored: &'static str,
+    pub import_failed: &'static str,
+    pub import_other_key: &'static str,
 }
 
 impl Language {

@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block content %}
+<section id="key" class="stack narrow" data-public="{{ public_key }}">
+  <div class="hero">
+    <h1>{{ t.my_key }}</h1>
+    <p>{{ t.key_intro }}</p>
+  </div>
+  <div id="key-ready" class="card form" hidden>
+    <div>
+      <label class="field-label" for="public-key">{{ t.public_key }}</label>
+      <input id="public-key" class="input mono" readonly value="{{ public_key }}">
+    </div>
+    <div>
+      <label class="field-label" for="backup">{{ t.backup_label }}</label>
+      <div class="editor">
+        <textarea id="backup" rows="7" readonly spellcheck="false"></textarea>
+        <div class="editor-bar">
+          <button type="button" class="chip copy" data-copy="backup"><span class="c-idle"><svg><use href="#i-copy"/></svg>{{ t.copy }}</span><span class="c-done"><svg><use href="#i-check"/></svg>{{ t.copied }}</span></button>
+        </div>
+      </div>
+      <p class="hint">{{ t.backup_note }}</p>
+    </div>
+    <button id="regenerate" type="button" class="secondary">{{ t.regenerate }}</button>
+  </div>
+  <form id="key-import" class="card form" hidden>
+    <p class="lead">{{ t.import_note }}</p>
+    <div>
+      <label class="field-label" for="import-backup">{{ t.backup_label }}</label>
+      <div class="editor">
+        <textarea id="import-backup" name="backup" rows="7" required autocomplete="off" spellcheck="false"></textarea>
+      </div>
+    </div>
+    <div>
+      <label class="field-label" for="import-passphrase">{{ t.passphrase }}</label>
+      <input id="import-passphrase" name="passphrase" class="input" type="password" required autocomplete="current-password">
+    </div>
+    <button type="submit" class="primary"><svg><use href="#i-key"/></svg>{{ t.import_key }}</button>
+  </form>
+  <form id="key-create" class="card form" hidden>
+    <div id="regenerate-warning" class="confirm" hidden>
+      <p class="warn"><svg><use href="#i-key"/></svg>{{ t.regenerate_warning }}</p>
+      <div class="row">
+        <label class="row-title" for="regenerate-confirm">{{ t.regenerate_confirm }}</label>
+        <span class="switch"><input type="checkbox" name="confirm" id="regenerate-confirm"><span></span></span>
+      </div>
+    </div>
+    <div>
+      <label class="field-label" for="key-passphrase">{{ t.passphrase }}</label>
+      <input id="key-passphrase" name="passphrase" class="input" type="password" minlength="{{ passphrase_min }}" required autocomplete="new-password">
+    </div>
+    <div>
+      <label class="field-label" for="key-passphrase-again">{{ t.passphrase_again }}</label>
+      <input id="key-passphrase-again" name="again" class="input" type="password" minlength="{{ passphrase_min }}" required autocomplete="new-password">
+      <p class="hint">{{ t.key_passphrase_note }}</p>
+    </div>
+    <button type="submit" class="primary"><svg><use href="#i-key"/></svg>{{ t.create_key }}</button>
+  </form>
+</section>
+{% endblock %}

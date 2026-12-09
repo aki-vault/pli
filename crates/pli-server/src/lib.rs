@@ -20,7 +20,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -55,6 +55,7 @@ const LOGIN_PATH: &str = "/auth/login";
 const SESSION_SECONDS: i64 = 12 * 3_600;
 const LOGIN_SECONDS: i64 = 600;
 const LABEL_MAX_CHARS: usize = 200;
+const KEY_PASSPHRASE_MIN_CHARS: usize = 12;
 const ANONYMOUS_TEXT_BYTES: usize = 10 * 1_024;
 const ANONYMOUS_PER_HOUR: usize = 20;
 const ANONYMOUS_FILE_BYTES: usize = 10 * 1_024 * 1_024;
@@ -114,6 +115,19 @@ struct SharesPage {
     abuse: Option<String>,
     admin: bool,
     shares: Vec<ShareRow>,
+}
+
+#[derive(Template, WebTemplate)]
+#[template(path = "key.html")]
+struct KeyPage {
+    name: String,
+    lang: Language,
+    t: &'static Messages,
+    login: bool,
+    member: bool,
+    abuse: Option<String>,
+    public_key: String,
+    passphrase_min: usize,
 }
 
 struct ShareRow {
@@ -177,6 +191,12 @@ struct CreateParams {
     expires: Expiry,
     label: Option<String>,
     size: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct KeyParams {
+    #[serde(default)]
+    replace: bool,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +306,8 @@ pub fn app(
         .route(CALLBACK_PATH, get(callback))
         .route("/auth/logout", get(log_out))
         .route("/shares", get(shares_page))
+        .route("/key", get(key_page))
+        .route("/api/key", put(put_key))
         .route("/api/secrets/{id}", delete(delete_secret));
     let routes = Router::new()
         .route("/", get(index))
@@ -544,6 +566,56 @@ async fn shares_page(
     .into_response()
 }
 
+async fn key_page(State(state): State<AppState>, method: Method, headers: HeaderMap) -> Response {
+    let owner = match member(&state, &method, &headers).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return redirect(LOGIN_PATH, &[]),
+        Err(response) => return response,
+    };
+    let public_key = match state.store.member_key(&owner.subject) {
+        Ok(key) => key.unwrap_or_default(),
+        Err(e) => return internal_error(e),
+    };
+    let lang = Language::negotiate(&headers, state.site.default_language);
+    KeyPage {
+        name: state.site.name.clone(),
+        lang,
+        t: lang.messages(),
+        login: true,
+        member: true,
+        abuse: state.anonymous.abuse_contact.clone(),
+        public_key,
+        passphrase_min: KEY_PASSPHRASE_MIN_CHARS,
+    }
+    .into_response()
+}
+
+async fn put_key(
+    State(state): State<AppState>,
+    method: Method,
+    Query(params): Query<KeyParams>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let owner = match member(&state, &method, &headers).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return StatusCode::FORBIDDEN.into_response(),
+        Err(response) => return response,
+    };
+    let public_key = body.trim();
+    if !pli_crypto::is_valid_recipient(public_key) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state
+        .store
+        .set_member_key(&owner.subject, public_key, params.replace, now())
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => StatusCode::CONFLICT.into_response(),
+        Err(e) => internal_error(e),
+    }
+}
+
 async fn log_in(State(state): State<AppState>) -> Response {
     let Some(oidc) = &state.oidc else {
         return StatusCode::NOT_FOUND.into_response();
@@ -595,8 +667,13 @@ async fn callback(
     {
         return internal_error(e);
     }
+    let landing = match state.store.member_key(&member.subject) {
+        Ok(Some(_)) => "/",
+        Ok(None) => "/key",
+        Err(e) => return internal_error(e),
+    };
     let session = set_cookie(SESSION_COOKIE, &token, "/", SESSION_SECONDS, secure);
-    redirect("/", &[session, forget_login])
+    redirect(landing, &[session, forget_login])
 }
 
 async fn log_out(State(state): State<AppState>, headers: HeaderMap) -> Response {

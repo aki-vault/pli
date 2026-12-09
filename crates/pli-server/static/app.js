@@ -8,6 +8,8 @@ import init, {
   passphrase_token,
   token_verifier,
   generate_password,
+  encrypt_identity,
+  decrypt_identity,
   Encryptor,
 } from "./pkg/pli_crypto.js";
 
@@ -29,6 +31,7 @@ const WORKER_START_MS = 30 * 1000;
 const UPLOAD_HEADER = "Pli-Upload";
 const WORKER_SCOPE = "/assets/";
 const REVOKE_AFTER_MS = 60 * 1000;
+const KEY_STORAGE = "pli.key";
 const DUMP_NAME = /\.(sql|dump)(\.(tar|tgz|gz|bz2|xz|zst|zip|7z))*$|dump.*\.(zip|tar|tgz|gz|bz2|xz|zst|7z)$/i;
 
 class Refusal extends Error {}
@@ -385,6 +388,101 @@ const generatePassword = async () => {
   }
 };
 
+const storedKey = () => {
+  try {
+    return JSON.parse(localStorage.getItem(KEY_STORAGE));
+  } catch {
+    return null;
+  }
+};
+
+const showKey = (key = storedKey()) => {
+  const registered = $("key").dataset.public;
+  const ready = Boolean(registered) && key?.public === registered;
+  $("key-ready").hidden = !ready;
+  $("key-import").hidden = ready || !registered;
+  $("key-create").hidden = ready;
+  $("regenerate-warning").hidden = !registered;
+  $("regenerate-confirm").required = Boolean(registered);
+  if (ready) {
+    $("public-key").value = key.public;
+    $("backup").value = key.backup;
+  }
+};
+
+const keepKey = (key) => {
+  try {
+    localStorage.setItem(KEY_STORAGE, JSON.stringify(key));
+  } catch {
+    showError(messages.key_not_stored);
+    return;
+  }
+  $("error").hidden = true;
+};
+
+const adoptKey = (form, key) => {
+  form.reset();
+  keepKey(key);
+  showKey(key);
+};
+
+const KEY_REFUSALS = { 409: "key_conflict" };
+
+const createKey = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const { passphrase, again } = form.elements;
+  if (passphrase.value !== again.value) {
+    showError(messages.passphrases_differ);
+    return;
+  }
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await init();
+    const [secret, publicKey] = generate_identity();
+    const backup = encrypt_identity(secret, passphrase.value);
+    const replace = $("key").dataset.public ? "?replace=true" : "";
+    const response = await fetch(`/api/key${replace}`, { method: "PUT", body: publicKey });
+    if (!response.ok) {
+      showError(messages[KEY_REFUSALS[response.status] ?? "key_failed"]);
+      return;
+    }
+    $("key").dataset.public = publicKey;
+    adoptKey(form, { public: publicKey, backup });
+  } catch {
+    showError(messages.key_failed);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+const importKey = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const backup = form.elements.backup.value.trim();
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  try {
+    await init();
+    const [, publicKey] = decrypt_identity(backup, form.elements.passphrase.value);
+    if (publicKey !== $("key").dataset.public) {
+      showError(messages.import_other_key);
+      return;
+    }
+    adoptKey(form, { public: publicKey, backup });
+  } catch {
+    showError(messages.import_failed);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+const regenerate = () => {
+  $("key-ready").hidden = true;
+  $("key-create").hidden = false;
+};
+
 const DELETE_RESULTS = { 204: "deleted", 404: "delete_missing" };
 
 const deleteShare = async (event) => {
@@ -425,4 +523,8 @@ document.querySelectorAll("[data-copy]").forEach((button) => button.addEventList
 document.querySelectorAll("[data-language]").forEach((button) => button.addEventListener("click", chooseLanguage));
 $("protect")?.addEventListener("change", toggleProtection);
 $("reveal-button")?.addEventListener("click", reveal);
+$("key-create")?.addEventListener("submit", createKey);
+$("key-import")?.addEventListener("submit", importKey);
+$("regenerate")?.addEventListener("click", regenerate);
+if ($("key")) showKey();
 if ($("reveal-button") && linkFragment().isProtected) $("passphrase-field").hidden = false;

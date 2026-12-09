@@ -199,6 +199,17 @@ impl TeamServer {
         }
     }
 
+    async fn put_key(&self, credentials: (&str, &str), query: &str, key: &str) -> StatusCode {
+        self.send(
+            Method::PUT,
+            &format!("/api/key{query}"),
+            &[credentials, ("sec-fetch-site", "same-origin")],
+            key.as_bytes(),
+        )
+        .await
+        .status
+    }
+
     async fn create_as(&self, credentials: (&str, &str), expires: &str) -> Reply {
         self.send(
             Method::POST,
@@ -628,4 +639,76 @@ async fn the_metrics_count_shares_without_naming_any() {
         assert!(!scraped.body.contains(id.as_str()));
     }
     assert!(!scraped.body.contains("CIPHERTEXT-MARKER"));
+}
+
+#[tokio::test]
+async fn a_member_registers_the_public_half_of_their_key() {
+    let server = TeamServer::start().await;
+    let session = server.session(BOB).await;
+    let key = pli_crypto::generate_identity();
+
+    let registered = server.put_key(("cookie", &session), "", &key.public).await;
+    let page = server
+        .send(Method::GET, "/key", &[("cookie", &session)], b"")
+        .await;
+
+    assert_eq!(registered, StatusCode::NO_CONTENT);
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(&key.public));
+}
+
+#[tokio::test]
+async fn the_server_refuses_a_private_key_or_an_anonymous_visitor() {
+    let server = TeamServer::start().await;
+    let session = server.session(BOB).await;
+    let key = pli_crypto::generate_identity();
+
+    let secret = server.put_key(("cookie", &session), "", &key.secret).await;
+    let anonymous = server.put_key(("x-nobody", "1"), "", &key.public).await;
+
+    assert_eq!(secret, StatusCode::BAD_REQUEST);
+    assert_eq!(anonymous, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_key_is_replaced_only_when_the_member_asks_for_it() {
+    let server = TeamServer::start().await;
+    let session = server.session(BOB).await;
+    let first = pli_crypto::generate_identity();
+    let second = pli_crypto::generate_identity();
+    server
+        .put_key(("cookie", &session), "", &first.public)
+        .await;
+
+    let again = server
+        .put_key(("cookie", &session), "", &first.public)
+        .await;
+    let silently = server
+        .put_key(("cookie", &session), "", &second.public)
+        .await;
+    let replaced = server
+        .put_key(("cookie", &session), "?replace=true", &second.public)
+        .await;
+    let page = server
+        .send(Method::GET, "/key", &[("cookie", &session)], b"")
+        .await;
+
+    assert_eq!(again, StatusCode::NO_CONTENT);
+    assert_eq!(silently, StatusCode::CONFLICT);
+    assert_eq!(replaced, StatusCode::NO_CONTENT);
+    assert!(page.body.contains(&second.public));
+}
+
+#[tokio::test]
+async fn a_member_without_a_key_lands_on_the_key_page_after_login() {
+    let server = TeamServer::start().await;
+    let first = server.log_in(BOB).await;
+    let session = first.cookie("pli_session").unwrap();
+    let key = pli_crypto::generate_identity();
+    server.put_key(("cookie", &session), "", &key.public).await;
+
+    let second = server.log_in(BOB).await;
+
+    assert_eq!(first.header("location"), "/key");
+    assert_eq!(second.header("location"), "/");
 }
