@@ -142,6 +142,9 @@ fn anonymous() -> Result<Anonymous, String> {
         abuse_contact,
         per_hour: number("PLI_ANONYMOUS_PER_HOUR", defaults.per_hour)?,
         text_bytes: number("PLI_ANONYMOUS_TEXT_BYTES", defaults.text_bytes)?,
+        file_bytes: number("PLI_ANONYMOUS_FILE_BYTES", defaults.file_bytes)?,
+        bytes_per_hour: number("PLI_ANONYMOUS_BYTES_PER_HOUR", defaults.bytes_per_hour)?,
+        stored_bytes: number("PLI_ANONYMOUS_STORED_BYTES", defaults.stored_bytes)?,
     })
 }
 

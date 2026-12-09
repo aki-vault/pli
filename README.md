@@ -53,6 +53,9 @@ All settings are environment variables. A blank value counts as unset. The serve
 | `PLI_ABUSE_CONTACT` | none | Address shown in the footer of every page. Required while `PLI_ANONYMOUS` is `on`. |
 | `PLI_ANONYMOUS_PER_HOUR` | `20` | Anonymous shares one address may create per sliding hour. Beyond that: 429. |
 | `PLI_ANONYMOUS_TEXT_BYTES` | `10240` | Largest anonymous text, in bytes. The server only sees ciphertext, so it allows 2 KiB more for the age envelope. Beyond that: 413. |
+| `PLI_ANONYMOUS_FILE_BYTES` | `10485760` | Largest anonymous file, in bytes (10 MiB). An anonymous file goes up in a single part whose size is announced first and signed into the upload URL, so the bucket refuses anything else. Beyond that: 413. |
+| `PLI_ANONYMOUS_BYTES_PER_HOUR` | `104857600` | Bytes one address may send anonymously per sliding hour (100 MiB), texts and files together. Beyond that: 429. |
+| `PLI_ANONYMOUS_STORED_BYTES` | `2147483648` | Space all anonymous files may take in the bucket at once (2 GiB), counted from their announced size until the purge deletes them. Beyond that, anonymous files are refused with 507; team members are not affected. |
 | `PLI_CLIENT_IP_HEADER` | none | Header your reverse proxy sets with the client address, such as `x-forwarded-for`. Without it, every client is counted under the proxy's address. |
 
 The per-address quota reads the last value of `PLI_CLIENT_IP_HEADER`, the one your proxy appended. Values on the left come from the client and can be forged. This holds only if:
@@ -87,9 +90,9 @@ The URL follows [lettre's format](https://docs.rs/lettre/latest/lettre/transport
 
 ### Files
 
-Setting `PLI_S3_ENDPOINT` lets team members share files of up to 5 GB. The browser encrypts the file and its name, then uploads the ciphertext straight to the bucket as a multipart upload, one 16 MiB part at a time through presigned URLs: the file never passes through Pli. If the connection drops, the page retries the part it was sending and carries on, as long as it stays open. Pli then checks the parts and their total size with the bucket before completing the upload, and refuses anything over 5 GB.
+Setting `PLI_S3_ENDPOINT` lets team members share files of up to 5 GB, and anonymous visitors files of up to 10 MiB when anonymous sharing is on. The browser encrypts the file and its name, then uploads the ciphertext straight to the bucket as a multipart upload, one 16 MiB part at a time through presigned URLs: the file never passes through Pli. If the connection drops, the page retries the part it was sending and carries on, as long as it stays open. Pli then checks the parts and their total size with the bucket before completing the upload, and refuses anything over 5 GB.
 
-A file link allows 3 downloads until it expires. Each click on Download uses one, and the server answers with a download URL valid for 60 seconds. A Service Worker decrypts the download as it arrives and hands it to the browser as an ordinary file, so memory stays flat whatever the size; the page must stay open until it ends. Without a Service Worker (some private windows, older browsers), the page decrypts in memory up to 500 MB and points to a recent browser or `pli get` beyond that. Once the last URL has lapsed, or the link has expired, the purge deletes the object, or abandons an upload that never finished.
+A file link allows 3 downloads until it expires, or a single one when the file was sent anonymously. An anonymous file is encrypted whole in the page, which announces its exact size; Pli signs that size into the URL of its only part. Each click on Download uses one, and the server answers with a download URL valid for 60 seconds. A Service Worker decrypts the download as it arrives and hands it to the browser as an ordinary file, so memory stays flat whatever the size; the page must stay open until it ends. Without a Service Worker (some private windows, older browsers), the page decrypts in memory up to 500 MB and points to a recent browser or `pli get` beyond that. Once the last URL has lapsed, or the link has expired, the purge deletes the object, or abandons an upload that never finished.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -201,7 +204,7 @@ echo 'hunter2' | pli send --expires 1d --passphrase
 pli get 'https://vault.example.com/s/<id>#<key>' -o .env
 ```
 
-`pli send` creates an anonymous text share, so the server's anonymous limits apply (10 KB by default), and a file is sent as text. `--passphrase` asks for the passphrase on the terminal, never as an argument. `pli get` reads text shares and team file shares and decrypts files as they download, so a 5 GB file does not need 5 GB of memory. It writes to standard output, where a download cut halfway leaves what was already decrypted. With `-o`, the file only appears once it is complete, readable by you alone.
+`pli send` creates an anonymous text share, so the server's anonymous limits apply (10 KB by default), and a file is sent as text. `--passphrase` asks for the passphrase on the terminal, never as an argument. `pli get` reads text and file shares and decrypts files as they download, so a 5 GB file does not need 5 GB of memory. It writes to standard output, where a download cut halfway leaves what was already decrypted. With `-o`, the file only appears once it is complete, readable by you alone.
 
 ## Reading a secret without a browser
 

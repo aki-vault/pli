@@ -60,8 +60,20 @@ pub(crate) struct Download {
 }
 
 pub(crate) enum Upload {
-    Pending(String),
+    Pending {
+        upload_id: String,
+        size: Option<i64>,
+    },
     Finished,
+}
+
+pub(crate) enum Sender<'a> {
+    Team(Entry<'a>),
+    Anonymous {
+        size: i64,
+        stored_cap: i64,
+        upload_until: i64,
+    },
 }
 
 pub(crate) enum Reveal {
@@ -175,26 +187,44 @@ impl Store {
         upload_verifier: &str,
         now: i64,
         expires_at: i64,
-        entry: &Entry,
-    ) -> rusqlite::Result<()> {
+        sender: &Sender,
+    ) -> rusqlite::Result<bool> {
         let conn = self.conn();
         let transaction = conn.unchecked_transaction()?;
+        let (downloads, size, released_until) = match sender {
+            Sender::Team(_) => (FILE_DOWNLOADS, None, now),
+            Sender::Anonymous {
+                size,
+                stored_cap,
+                upload_until,
+            } => {
+                if anonymous_stored(&transaction)? + size > *stored_cap {
+                    return Ok(false);
+                }
+                (1, Some(*size), *upload_until)
+            }
+        };
         transaction.execute(
             "INSERT INTO files
-                 (id, name, expires_at, downloads_left, released_until, upload_id, upload_verifier)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, name, expires_at, downloads_left, released_until, upload_id, upload_verifier,
+                  size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 id,
                 name,
                 expires_at,
-                FILE_DOWNLOADS,
-                now,
+                downloads,
+                released_until,
                 upload_id,
-                upload_verifier
+                upload_verifier,
+                size
             ],
         )?;
-        journal(&transaction, id, now, expires_at, entry)?;
-        transaction.commit()
+        if let Sender::Team(entry) = sender {
+            journal(&transaction, id, now, expires_at, entry)?;
+        }
+        transaction.commit()?;
+        Ok(true)
     }
 
     pub(crate) fn upload(
@@ -203,18 +233,18 @@ impl Store {
         upload_verifier: &str,
         now: i64,
     ) -> rusqlite::Result<Option<Upload>> {
-        let upload_id: Option<Option<String>> = self
+        let upload: Option<(Option<String>, Option<i64>)> = self
             .conn()
             .query_row(
-                "SELECT upload_id FROM files
+                "SELECT upload_id, size FROM files
                  WHERE id = ?1 AND upload_verifier = ?2
                    AND downloads_left > 0 AND expires_at > ?3",
                 params![id, upload_verifier, now],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(upload_id.map(|upload_id| match upload_id {
-            Some(upload_id) => Upload::Pending(upload_id),
+        Ok(upload.map(|(upload_id, size)| match upload_id {
+            Some(upload_id) => Upload::Pending { upload_id, size },
             None => Upload::Finished,
         }))
     }
@@ -317,7 +347,8 @@ impl Store {
 
     pub(crate) fn is_anonymous(&self, id: &str) -> rusqlite::Result<bool> {
         self.conn().query_row(
-            "SELECT EXISTS (SELECT 1 FROM secrets WHERE id = ?1)
+            "SELECT (EXISTS (SELECT 1 FROM secrets WHERE id = ?1)
+                     OR EXISTS (SELECT 1 FROM files WHERE id = ?1))
              AND NOT EXISTS (SELECT 1 FROM shares WHERE id = ?1)",
             params![id],
             |row| row.get(0),
@@ -336,7 +367,9 @@ impl Store {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, upload_id FROM files
-             WHERE released_until <= ?1 AND (downloads_left = 0 OR expires_at <= ?1)",
+             WHERE released_until <= ?1
+               AND (downloads_left = 0 OR expires_at <= ?1
+                    OR (upload_id IS NOT NULL AND size IS NOT NULL))",
         )?;
         statement
             .query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -465,6 +498,15 @@ fn journal(
         ],
     )?;
     Ok(())
+}
+
+fn anonymous_stored(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(size), 0) FROM files
+         WHERE NOT EXISTS (SELECT 1 FROM shares WHERE shares.id = files.id)",
+        [],
+        |row| row.get(0),
+    )
 }
 
 fn record_outcome(

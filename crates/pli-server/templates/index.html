@@ -5,7 +5,7 @@
   <div class="card notice"><svg class="notice-icon"><use href="#i-lock"/></svg><p>{{ t.anonymous_closed }}</p></div>
 </div>
 {% else %}
-<form id="share" class="stack">
+<form id="share" class="stack"{% if !member %} data-anonymous{% endif %}>
   <div class="hero">
     <h1>{{ t.share_title }}</h1>
     <p>{{ t.encrypted_note }}</p>
@@ -21,7 +21,7 @@
     </fieldset>
     <div id="file-field" hidden>
       <label class="field-label" for="file">{{ t.file_label }}</label>
-      <input id="file" name="file" class="input file-input" type="file">
+      <input id="file" name="file" class="input file-input" type="file" data-max="{{ max_file_bytes }}">
       <p id="dump-warning" class="warn left-warn" hidden><svg><use href="#i-key"/></svg>{% if let Some(warning) = dump_warning %}{{ warning }}{% else %}{{ t.dump_warning }}{% endif %}</p>
     </div>
     {% endif %}
@@ -75,7 +75,7 @@
     <div class="check"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
     <h2>{{ t.link_ready }}</h2>
     <p id="one-time-note" class="sub">{{ t.one_time_note }}</p>
-    <p id="downloads-note" class="sub" hidden>{{ t.downloads_note }}</p>
+    <p id="downloads-note" class="sub" hidden>{% if member %}{{ t.downloads_note }}{% else %}{{ t.download_once_note }}{% endif %}</p>
     <div class="linkbox">
       <label class="sr" for="link">{{ t.link_label }}</label>
       <input id="link" readonly>

@@ -32,7 +32,7 @@ use auth::{AuthError, CALLBACK_PATH};
 pub use auth::{Oidc, OidcConfig};
 pub use i18n::Language;
 use i18n::Messages;
-use limit::RateLimit;
+use limit::{Quota, RateLimit};
 pub use mail::Mailer;
 use mail::Receipt;
 pub use metrics::{Metrics, metrics_app};
@@ -40,7 +40,7 @@ pub use report::{report, sentry_options};
 use storage::{MAX_PARTS, Part};
 pub use storage::{Storage, StorageConfig, StorageError};
 pub use store::{Entry, ShareStatus, Store, now};
-use store::{Member, Notice, Reveal, Share, Upload};
+use store::{Member, Notice, Reveal, Sender, Share, Upload};
 
 const AGE_HEADER: &[u8] = b"age-encryption.org/v1\n";
 const ID_BYTES: usize = 16;
@@ -57,6 +57,9 @@ const LOGIN_SECONDS: i64 = 600;
 const LABEL_MAX_CHARS: usize = 200;
 const ANONYMOUS_TEXT_BYTES: usize = 10 * 1_024;
 const ANONYMOUS_PER_HOUR: usize = 20;
+const ANONYMOUS_FILE_BYTES: usize = 10 * 1_024 * 1_024;
+const ANONYMOUS_BYTES_PER_HOUR: usize = 100 * 1_024 * 1_024;
+const ANONYMOUS_STORED_BYTES: usize = 2 * 1_024 * 1_024 * 1_024;
 const AGE_ENVELOPE_BYTES: usize = 2 * 1_024;
 const FILE_NAME_BYTES: usize = 1_024;
 const UPLOAD_HEADER: &str = "pli-upload";
@@ -64,9 +67,7 @@ const PART_URL_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_FILE_BYTES: u64 = 5 * 1_024 * 1_024 * 1_024;
 const STREAM_CHUNK_BYTES: u64 = 64 * 1_024;
 const STREAM_TAG_BYTES: u64 = 16;
-const MAX_STORED_BYTES: u64 = MAX_FILE_BYTES
-    + MAX_FILE_BYTES.div_ceil(STREAM_CHUNK_BYTES) * STREAM_TAG_BYTES
-    + AGE_ENVELOPE_BYTES as u64;
+const MAX_STORED_BYTES: u64 = stored_bytes(MAX_FILE_BYTES);
 const DOWNLOAD_URL_TTL: Duration = Duration::from_secs(60);
 const IPV6_NETWORK_SEGMENTS: usize = 4;
 const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
@@ -84,6 +85,7 @@ struct IndexPage {
     abuse: Option<String>,
     open: bool,
     files: bool,
+    max_file_bytes: u64,
     dump_warning: Option<String>,
 }
 
@@ -174,6 +176,7 @@ impl Expiry {
 struct CreateParams {
     expires: Expiry,
     label: Option<String>,
+    size: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -206,6 +209,9 @@ pub struct Anonymous {
     pub abuse_contact: Option<String>,
     pub per_hour: usize,
     pub text_bytes: usize,
+    pub file_bytes: usize,
+    pub bytes_per_hour: usize,
+    pub stored_bytes: usize,
 }
 
 impl Default for Anonymous {
@@ -216,6 +222,9 @@ impl Default for Anonymous {
             abuse_contact: None,
             per_hour: ANONYMOUS_PER_HOUR,
             text_bytes: ANONYMOUS_TEXT_BYTES,
+            file_bytes: ANONYMOUS_FILE_BYTES,
+            bytes_per_hour: ANONYMOUS_BYTES_PER_HOUR,
+            stored_bytes: ANONYMOUS_STORED_BYTES,
         }
     }
 }
@@ -455,6 +464,7 @@ async fn index(State(state): State<AppState>, method: Method, headers: HeaderMap
         Ok(member) => member.is_some(),
         Err(response) => return response,
     };
+    let open = member || state.anonymous.enabled;
     IndexPage {
         name: state.site.name.clone(),
         lang,
@@ -462,8 +472,13 @@ async fn index(State(state): State<AppState>, method: Method, headers: HeaderMap
         login: state.oidc.is_some(),
         member,
         abuse: state.anonymous.abuse_contact.clone(),
-        open: member || state.anonymous.enabled,
-        files: member && state.storage.is_some(),
+        open,
+        files: open && state.storage.is_some(),
+        max_file_bytes: if member {
+            MAX_FILE_BYTES
+        } else {
+            state.anonymous.file_bytes as u64
+        },
         dump_warning: state.site.dump_warning.clone(),
     }
     .into_response()
@@ -631,26 +646,45 @@ fn quota_key(address: Option<IpAddr>) -> String {
     }
 }
 
+const fn stored_bytes(plaintext: u64) -> u64 {
+    plaintext
+        + plaintext.div_ceil(STREAM_CHUNK_BYTES) * STREAM_TAG_BYTES
+        + AGE_ENVELOPE_BYTES as u64
+}
+
+struct Submission {
+    expires: Expiry,
+    size: usize,
+    max_size: usize,
+}
+
 fn anonymous_refusal(
     state: &AppState,
-    expires: Expiry,
-    body: &[u8],
+    submission: Submission,
     headers: &HeaderMap,
-    peer: Option<SocketAddr>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
 ) -> Option<Response> {
     let refusal = |status, reason: &'static str| Some((status, reason).into_response());
     if !state.anonymous.enabled {
         return refusal(StatusCode::FORBIDDEN, "anonymous sharing is closed");
     }
-    if expires == Expiry::Week {
+    if submission.expires == Expiry::Week {
         return refusal(StatusCode::BAD_REQUEST, "expiration reserved to the team");
     }
-    if body.len() > state.anonymous.text_bytes + AGE_ENVELOPE_BYTES {
-        return refusal(StatusCode::PAYLOAD_TOO_LARGE, "text too long");
+    if submission.size > submission.max_size {
+        return refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too large for an anonymous share",
+        );
     }
     let trusted_header = state.anonymous.client_ip_header.as_deref();
+    let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let key = quota_key(client_address(headers, trusted_header, peer));
-    if !state.limit.allow(&key, state.anonymous.per_hour, now()) {
+    let quota = Quota {
+        shares: state.anonymous.per_hour,
+        bytes: state.anonymous.bytes_per_hour,
+    };
+    if !state.limit.allow(&key, submission.size, &quota, now()) {
         return refusal(StatusCode::TOO_MANY_REQUESTS, "too many anonymous shares");
     }
     None
@@ -679,9 +713,13 @@ async fn create_secret(
         Ok(owner) => owner,
         Err(response) => return response,
     };
-    let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    let submission = Submission {
+        expires: params.expires,
+        size: body.len(),
+        max_size: state.anonymous.text_bytes + AGE_ENVELOPE_BYTES,
+    };
     if owner.is_none()
-        && let Some(refusal) = anonymous_refusal(&state, params.expires, &body, &headers, peer)
+        && let Some(refusal) = anonymous_refusal(&state, submission, &headers, peer)
     {
         return refusal;
     }
@@ -768,6 +806,7 @@ async fn reveal_secret(
 async fn create_file(
     State(state): State<AppState>,
     Query(params): Query<CreateParams>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     method: Method,
     headers: HeaderMap,
     name: Bytes,
@@ -782,17 +821,20 @@ async fn create_file(
         return (StatusCode::BAD_REQUEST, "invalid label").into_response();
     };
     let owner = match member(&state, &method, &headers).await {
-        Ok(Some(owner)) => owner,
-        Ok(None) => {
-            return (StatusCode::FORBIDDEN, "files are reserved to the team").into_response();
-        }
+        Ok(owner) => owner,
         Err(response) => return response,
     };
-    let entry = Entry {
-        owner: &owner.subject,
-        email: owner.email.as_deref(),
-        label,
-        language: Language::negotiate(&headers, state.site.default_language),
+    let sender = match &owner {
+        Some(owner) => Sender::Team(Entry {
+            owner: &owner.subject,
+            email: owner.email.as_deref(),
+            label,
+            language: Language::negotiate(&headers, state.site.default_language),
+        }),
+        None => match anonymous_file(&state, &params, &headers, peer) {
+            Ok(sender) => sender,
+            Err(refusal) => return refusal,
+        },
     };
     let (id, token) = match (random_hex(ID_BYTES), random_hex(SESSION_BYTES)) {
         (Ok(id), Ok(token)) => (id, token),
@@ -806,19 +848,62 @@ async fn create_file(
         }
     };
     let created_at = now();
-    if let Err(e) = state.store.insert_file(
+    let inserted = state.store.insert_file(
         &id,
         &name,
         &upload_id,
         &pli_crypto::token_verifier(token.as_bytes()),
         created_at,
         created_at + params.expires.seconds(),
-        &entry,
-    ) {
-        return internal_error(e);
+        &sender,
+    );
+    let refusal = match inserted {
+        Ok(true) => None,
+        Ok(false) => Some(
+            (
+                StatusCode::INSUFFICIENT_STORAGE,
+                "anonymous storage is full",
+            )
+                .into_response(),
+        ),
+        Err(e) => Some(internal_error(e)),
+    };
+    if let Some(refusal) = refusal {
+        if let Err(e) = storage.abort_upload(&id, &upload_id).await {
+            report("upload abort failed", e);
+        }
+        return refusal;
     }
-    state.metrics.created_by_team();
+    match &sender {
+        Sender::Team(_) => state.metrics.created_by_team(),
+        Sender::Anonymous { size, .. } => state.metrics.created_anonymously(*size as usize),
+    }
     (StatusCode::CREATED, Json(NewFile { id, token })).into_response()
+}
+
+fn anonymous_file(
+    state: &AppState,
+    params: &CreateParams,
+    headers: &HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+) -> Result<Sender<'static>, Response> {
+    let Some(size) = params.size.filter(|&size| size > 0) else {
+        return Err((StatusCode::BAD_REQUEST, "size required").into_response());
+    };
+    let submission = Submission {
+        expires: params.expires,
+        size,
+        max_size: stored_bytes(state.anonymous.file_bytes as u64) as usize,
+    };
+    if let Some(refusal) = anonymous_refusal(state, submission, headers, peer) {
+        return Err(refusal);
+    }
+    let too_large = || internal_error("anonymous size overflows");
+    Ok(Sender::Anonymous {
+        size: i64::try_from(size).map_err(|_| too_large())?,
+        stored_cap: i64::try_from(state.anonymous.stored_bytes).map_err(|_| too_large())?,
+        upload_until: now() + PART_URL_TTL.as_secs() as i64,
+    })
 }
 
 fn sender_upload(state: &AppState, id: &str, headers: &HeaderMap) -> Result<Upload, Response> {
@@ -845,8 +930,13 @@ async fn file_part(
         return (StatusCode::BAD_REQUEST, "part number out of range").into_response();
     }
     match sender_upload(&state, &id, &headers) {
-        Ok(Upload::Pending(upload_id)) => storage
-            .part_url(&id, &upload_id, number, PART_URL_TTL)
+        Ok(Upload::Pending { size: Some(_), .. }) if number != 1 => (
+            StatusCode::BAD_REQUEST,
+            "an anonymous file is sent in one part",
+        )
+            .into_response(),
+        Ok(Upload::Pending { upload_id, size }) => storage
+            .part_url(&id, &upload_id, number, size, PART_URL_TTL)
             .into_response(),
         Ok(Upload::Finished) => StatusCode::NOT_FOUND.into_response(),
         Err(response) => response,
@@ -873,8 +963,8 @@ async fn complete_file(
     let Ok(count) = count.trim().parse::<usize>() else {
         return (StatusCode::BAD_REQUEST, "invalid part count").into_response();
     };
-    let upload_id = match sender_upload(&state, &id, &headers) {
-        Ok(Upload::Pending(upload_id)) => upload_id,
+    let (upload_id, reserved) = match sender_upload(&state, &id, &headers) {
+        Ok(Upload::Pending { upload_id, size }) => (upload_id, size),
         Ok(Upload::Finished) => return StatusCode::NO_CONTENT.into_response(),
         Err(response) => return response,
     };
@@ -889,7 +979,8 @@ async fn complete_file(
         return (StatusCode::CONFLICT, "parts missing").into_response();
     }
     let size: u64 = parts.iter().map(|part| part.size).sum();
-    if size > MAX_STORED_BYTES {
+    let max_size = reserved.map_or(MAX_STORED_BYTES, |reserved| reserved as u64);
+    if size > max_size {
         return match state.store.remove(&id, now()) {
             Ok(_) => (StatusCode::PAYLOAD_TOO_LARGE, "file too large").into_response(),
             Err(e) => internal_error(e),

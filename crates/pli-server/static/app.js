@@ -18,7 +18,7 @@ const COPIED_FOR_MS = 1600;
 const copiedTimers = new Map();
 const messages = JSON.parse($("messages").textContent);
 const REFUSALS = { 403: "anonymous_closed", 413: "too_long", 429: "too_many_shares" };
-const MAX_FILE_BYTES = 5 * 1024 * 1024 * 1024;
+const FILE_REFUSALS = { ...REFUSALS, 413: "anonymous_file_too_large", 507: "storage_full" };
 const IN_MEMORY_MAX_BYTES = 500 * 1000 * 1000;
 const PART_BYTES = 16 * 1024 * 1024;
 const RETRY_FIRST_MS = 1000;
@@ -139,15 +139,36 @@ const sendEncrypted = async (file, publicKey, id, token) => {
   return parts;
 };
 
+const encryptWhole = async (file, publicKey) => {
+  const encryptor = new Encryptor(publicKey);
+  try {
+    return new Blob([encryptor.push(new Uint8Array(await file.arrayBuffer())), encryptor.finish()]);
+  } finally {
+    encryptor.free();
+  }
+};
+
+const sendWhole = async (ciphertext, id, token) => {
+  await sendPart(id, token, 1, ciphertext);
+  showUploadStatus(messages.uploading.replace("{percent}", 100));
+  return 1;
+};
+
 const shareFile = async (form, publicKey, query) => {
   const file = form.elements.file.files[0];
-  if (file.size > MAX_FILE_BYTES) throw new Refusal(messages.file_too_large);
+  const anonymous = "anonymous" in form.dataset;
+  if (file.size > Number(form.elements.file.dataset.max)) {
+    throw new Refusal(messages[anonymous ? "anonymous_file_too_large" : "file_too_large"]);
+  }
+  const whole = anonymous ? await encryptWhole(file, publicKey) : null;
+  if (whole) query.set("size", whole.size);
   const name = encrypt(publicKey, new TextEncoder().encode(file.name));
   const response = await fetch(`/api/files?${query}`, { method: "POST", body: name });
+  if (FILE_REFUSALS[response.status]) throw new Refusal(messages[FILE_REFUSALS[response.status]]);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { id, token } = await response.json();
   showUploadStatus(messages.uploading.replace("{percent}", 0));
-  const parts = await sendEncrypted(file, publicKey, id, token);
+  const parts = whole ? await sendWhole(whole, id, token) : await sendEncrypted(file, publicKey, id, token);
   const completed = await withRetries(() =>
     request(`/api/files/${id}/complete`, { method: "POST", headers: { [UPLOAD_HEADER]: token }, body: String(parts) }),
   );

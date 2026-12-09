@@ -83,11 +83,17 @@ impl Storage {
         key: &str,
         upload_id: &str,
         number: u16,
+        size: Option<i64>,
         ttl: Duration,
     ) -> String {
-        let action = self
+        let mut action = self
             .bucket
             .upload_part(Some(&self.credentials), key, number, upload_id);
+        if let Some(size) = size {
+            action
+                .headers_mut()
+                .insert("content-length", size.to_string());
+        }
         action.sign(ttl).to_string()
     }
 
