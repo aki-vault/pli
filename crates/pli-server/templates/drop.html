@@ -10,11 +10,25 @@
     {% if let Some(label) = request.label %}
     <p class="lead">{{ t.drop_for }} <strong>{{ label }}</strong></p>
     {% endif %}
-    <div class="editor">
+    {% if files %}
+    <fieldset>
+      <legend class="sr">{{ t.secret_label }}</legend>
+      <div class="seg">
+        <label><input type="radio" name="kind" value="text" checked><span>{{ t.kind_text }}</span></label>
+        <label><input type="radio" name="kind" value="file"><span>{{ t.kind_file }}</span></label>
+      </div>
+    </fieldset>
+    <div id="file-field" hidden>
+      <label class="field-label" for="drop-file">{{ t.drop_file_label }}</label>
+      <input id="drop-file" name="file" class="input file-input" type="file" data-max="{{ max_file_bytes }}">
+    </div>
+    {% endif %}
+    <div id="text-field" class="editor">
       <label class="sr" for="secret">{{ t.secret_label }}</label>
       <textarea id="secret" name="secret" rows="8" required autocomplete="off" spellcheck="false" placeholder="{{ t.secret_label }}"></textarea>
     </div>
     <button type="submit" class="primary"><svg><use href="#i-lock"/></svg>{{ t.drop_send }}</button>
+    <p id="upload-status" class="hint" role="status" hidden></p>
   </div>
 </form>
 <section id="dropped" class="stack narrow" hidden>

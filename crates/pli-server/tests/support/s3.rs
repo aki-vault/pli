@@ -43,6 +43,14 @@ impl FakeS3 {
         self.bucket.lock().unwrap().objects.get(key).cloned()
     }
 
+    pub fn put_object(&self, key: &str, bytes: &[u8]) {
+        self.bucket
+            .lock()
+            .unwrap()
+            .objects
+            .insert(key.to_string(), bytes.to_vec());
+    }
+
     pub fn pending_uploads(&self) -> usize {
         self.bucket.lock().unwrap().uploads.len()
     }

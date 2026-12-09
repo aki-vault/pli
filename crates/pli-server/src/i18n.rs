@@ -98,6 +98,7 @@ pub struct Messages {
     pub drop_done_title: &'static str,
     pub drop_done: &'static str,
     pub drop_closed: &'static str,
+    pub drop_file_label: &'static str,
     pub my_requests: &'static str,
     pub requests_intro: &'static str,
     pub request_label: &'static str,

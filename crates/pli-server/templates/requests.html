@@ -45,6 +45,7 @@
     </div>
     <textarea id="plaintext" class="secret" rows="8" readonly></textarea>
   </div>
+  <p id="download-status" class="hint" role="status" hidden></p>
   {% if requests.is_empty() %}
   <div class="card notice"><p>{{ t.no_requests }}</p></div>
   {% else %}
@@ -57,7 +58,7 @@
         {% if let Some(until) = request.readable_until %}<span>{{ t.readable_until }} {{ until }}</span>{% endif %}
         {% if request.readable_until.is_some() || request.waiting %}
         <span class="inline">
-          {% if request.readable_until.is_some() %}<button type="button" class="chip" data-read="{{ request.id }}"><svg><use href="#i-lock"/></svg>{{ t.read_drop }}</button>{% endif %}
+          {% if request.readable_until.is_some() %}{% if let Some(size) = request.size %}<button type="button" class="chip" data-read="{{ request.id }}" data-size="{{ size }}"><svg><use href="#i-lock"/></svg>{{ t.download_file }}</button>{% else %}<button type="button" class="chip" data-read="{{ request.id }}"><svg><use href="#i-lock"/></svg>{{ t.read_drop }}</button>{% endif %}{% endif %}
           <button type="button" class="chip" data-delete="{{ request.id }}">{{ t.delete_request }}</button>
         </span>
         {% endif %}

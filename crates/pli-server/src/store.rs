@@ -13,6 +13,7 @@ const JOURNAL_SECONDS: i64 = 90 * 86_400;
 const NOTICE_COLUMNS: &str = "email, COALESCE(label, id), language, created_at, outcome_at";
 pub(crate) const FILE_DOWNLOADS: i64 = 3;
 const UPLOADS_SCHEMA: i64 = 1;
+const DROP_FILES_SCHEMA: i64 = 2;
 pub(crate) const DROP_KEPT_SECONDS: i64 = 7 * 86_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub(crate) struct Request {
     pub(crate) expires_at: i64,
     pub(crate) received_at: Option<i64>,
     pub(crate) destroyed_at: Option<i64>,
+    pub(crate) size: Option<i64>,
 }
 
 pub(crate) struct Member {
@@ -172,6 +174,17 @@ impl Store {
                  ALTER TABLE files ADD COLUMN size INTEGER;",
             )?;
             migration.pragma_update(None, "user_version", UPLOADS_SCHEMA)?;
+            migration.commit()?;
+        }
+        if version < DROP_FILES_SCHEMA {
+            let migration = conn.unchecked_transaction()?;
+            migration.execute_batch(
+                "ALTER TABLE requests ADD COLUMN name BLOB;
+                 ALTER TABLE requests ADD COLUMN upload_id TEXT;
+                 ALTER TABLE requests ADD COLUMN upload_verifier TEXT;
+                 ALTER TABLE requests ADD COLUMN size INTEGER;",
+            )?;
+            migration.pragma_update(None, "user_version", DROP_FILES_SCHEMA)?;
             migration.commit()?;
         }
         Ok(Store {
@@ -410,6 +423,28 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn stale_drops(&self, now: i64) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT id, upload_id FROM requests
+             WHERE name IS NOT NULL
+               AND (destroyed_at IS NOT NULL
+                    OR (received_at IS NULL AND expires_at <= ?1)
+                    OR (received_at IS NOT NULL AND upload_id IS NOT NULL))",
+        )?;
+        statement
+            .query_map(params![now], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
+    pub(crate) fn forget_drop_file(&self, id: &str) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "UPDATE requests SET name = NULL, upload_id = NULL WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn purge_expired(&self, now: i64) -> rusqlite::Result<(usize, Vec<Notice>)> {
         let conn = self.conn();
         let transaction = conn.unchecked_transaction()?;
@@ -419,12 +454,12 @@ impl Store {
             params![now - JOURNAL_SECONDS],
         )?;
         transaction.execute(
-            "DELETE FROM requests WHERE created_at <= ?1",
+            "DELETE FROM requests WHERE created_at <= ?1 AND name IS NULL",
             params![now - JOURNAL_SECONDS],
         )?;
         transaction.execute(
             "UPDATE requests SET ciphertext = NULL, destroyed_at = received_at + ?2
-             WHERE ciphertext IS NOT NULL AND received_at <= ?1 - ?2",
+             WHERE destroyed_at IS NULL AND received_at <= ?1 - ?2",
             params![now, DROP_KEPT_SECONDS],
         )?;
         let unread = transaction
@@ -576,8 +611,8 @@ impl Store {
     pub(crate) fn requests(&self, owner: &str) -> rusqlite::Result<Vec<Request>> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT id, label, created_at, expires_at, received_at, destroyed_at FROM requests
-             WHERE owner = ?1 ORDER BY created_at DESC, id",
+            "SELECT id, label, created_at, expires_at, received_at, destroyed_at, size
+             FROM requests WHERE owner = ?1 ORDER BY created_at DESC, id",
         )?;
         statement
             .query_map(params![owner], |row| {
@@ -588,6 +623,7 @@ impl Store {
                     expires_at: row.get(3)?,
                     received_at: row.get(4)?,
                     destroyed_at: row.get(5)?,
+                    size: row.get(6)?,
                 })
             })?
             .collect()
@@ -620,6 +656,98 @@ impl Store {
             .query_row(
                 "SELECT ciphertext FROM requests
                  WHERE id = ?1 AND owner = ?2 AND ciphertext IS NOT NULL AND received_at > ?3",
+                params![id, owner, now - DROP_KEPT_SECONDS],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub(crate) fn start_drop_upload(
+        &self,
+        id: &str,
+        name: &[u8],
+        upload_id: &str,
+        upload_verifier: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<Option<String>>> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        let previous: Option<Option<String>> = transaction
+            .query_row(
+                "SELECT upload_id FROM requests
+                 WHERE id = ?1 AND received_at IS NULL AND destroyed_at IS NULL
+                   AND expires_at > ?2",
+                params![id, now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if previous.is_some() {
+            transaction.execute(
+                "UPDATE requests SET name = ?2, upload_id = ?3, upload_verifier = ?4
+                 WHERE id = ?1",
+                params![id, name, upload_id, upload_verifier],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(previous)
+    }
+
+    pub(crate) fn drop_file_upload(
+        &self,
+        id: &str,
+        upload_verifier: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<Upload>> {
+        let upload: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT upload_id FROM requests
+                 WHERE id = ?1 AND upload_verifier = ?2 AND destroyed_at IS NULL
+                   AND ((received_at IS NULL AND upload_id IS NOT NULL AND expires_at > ?3)
+                        OR (received_at IS NOT NULL AND upload_id IS NULL AND size IS NOT NULL))",
+                params![id, upload_verifier, now],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(upload.map(|upload_id| match upload_id {
+            Some(upload_id) => Upload::Pending {
+                upload_id,
+                size: None,
+            },
+            None => Upload::Finished,
+        }))
+    }
+
+    pub(crate) fn receive_drop_file(
+        &self,
+        id: &str,
+        upload_verifier: &str,
+        size: i64,
+        now: i64,
+    ) -> rusqlite::Result<Option<Option<Notice>>> {
+        self.conn()
+            .query_row(
+                "UPDATE requests SET upload_id = NULL, size = ?3, received_at = ?4
+                 WHERE id = ?1 AND upload_verifier = ?2 AND received_at IS NULL
+                   AND destroyed_at IS NULL
+                 RETURNING email, COALESCE(label, id), language, created_at, received_at",
+                params![id, upload_verifier, size, now],
+                notice,
+            )
+            .optional()
+    }
+
+    pub(crate) fn dropped_file_name(
+        &self,
+        id: &str,
+        owner: &str,
+        now: i64,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        self.conn()
+            .query_row(
+                "SELECT name FROM requests
+                 WHERE id = ?1 AND owner = ?2 AND size IS NOT NULL AND destroyed_at IS NULL
+                   AND received_at > ?3",
                 params![id, owner, now - DROP_KEPT_SECONDS],
                 |row| row.get(0),
             )

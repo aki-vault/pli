@@ -37,6 +37,7 @@ const DUMP_NAME = /\.(sql|dump)(\.(tar|tgz|gz|bz2|xz|zst|zip|7z))*$|dump.*\.(zip
 
 class Refusal extends Error {}
 class Retry extends Error {}
+class Closed extends Error {}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -62,9 +63,10 @@ const chooseKind = (event) => {
   const file = isFileMode(form);
   $("text-field").hidden = file;
   $("file-field").hidden = !file;
-  $("protect-row").hidden = file;
   form.elements.secret.required = !file;
   form.elements.file.required = file;
+  if (!form.elements.protect) return;
+  $("protect-row").hidden = file;
   if (file) {
     form.elements.protect.checked = false;
     $("passphrase-field").hidden = true;
@@ -116,16 +118,16 @@ const withRetries = async (attempt) => {
   }
 };
 
-const sendPart = (id, token, number, body) =>
+const sendPart = (base, token, number, body) =>
   withRetries(async () => {
-    const signed = await request(`/api/files/${id}/parts/${number}`, { method: "POST", headers: { [UPLOAD_HEADER]: token } });
+    const signed = await request(`${base}/parts/${number}?size=${body.size ?? body.byteLength}`, { method: "POST", headers: { [UPLOAD_HEADER]: token } });
     if (!signed.ok) throw new Error(`HTTP ${signed.status}`);
     const stored = await request(await signed.text(), { method: "PUT", body });
     if (!stored.ok) throw new Retry();
   });
 
-const sendEncrypted = async (file, publicKey, id, token) => {
-  const encryptor = new Encryptor(publicKey);
+const sendEncrypted = async (file, recipients, base, token) => {
+  const encryptor = new Encryptor(recipients);
   let parts = 0;
   try {
     for (let offset = 0; offset < file.size || parts === 0; offset += PART_BYTES) {
@@ -133,7 +135,7 @@ const sendEncrypted = async (file, publicKey, id, token) => {
       const last = offset + PART_BYTES >= file.size;
       const ciphertext = last ? new Blob([encryptor.push(plaintext), encryptor.finish()]) : encryptor.push(plaintext);
       parts += 1;
-      await sendPart(id, token, parts, ciphertext);
+      await sendPart(base, token, parts, ciphertext);
       const percent = file.size ? Math.floor((Math.min(offset + PART_BYTES, file.size) / file.size) * 100) : 100;
       showUploadStatus(messages.uploading.replace("{percent}", percent));
     }
@@ -144,7 +146,7 @@ const sendEncrypted = async (file, publicKey, id, token) => {
 };
 
 const encryptWhole = async (file, publicKey) => {
-  const encryptor = new Encryptor(publicKey);
+  const encryptor = new Encryptor([publicKey]);
   try {
     return new Blob([encryptor.push(new Uint8Array(await file.arrayBuffer())), encryptor.finish()]);
   } finally {
@@ -152,10 +154,19 @@ const encryptWhole = async (file, publicKey) => {
   }
 };
 
-const sendWhole = async (ciphertext, id, token) => {
-  await sendPart(id, token, 1, ciphertext);
+const sendWhole = async (ciphertext, base, token) => {
+  await sendPart(base, token, 1, ciphertext);
   showUploadStatus(messages.uploading.replace("{percent}", 100));
   return 1;
+};
+
+const completeUpload = async (base, token, parts) => {
+  const completed = await withRetries(() =>
+    request(`${base}/complete`, { method: "POST", headers: { [UPLOAD_HEADER]: token }, body: String(parts) }),
+  );
+  if (completed.status === 413) throw new Refusal(messages.file_too_large);
+  if (!completed.ok) throw new Error(`HTTP ${completed.status}`);
+  $("upload-status").hidden = true;
 };
 
 const shareFile = async (form, publicKey, query) => {
@@ -171,14 +182,10 @@ const shareFile = async (form, publicKey, query) => {
   if (FILE_REFUSALS[response.status]) throw new Refusal(messages[FILE_REFUSALS[response.status]]);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { id, token } = await response.json();
+  const base = `/api/files/${id}`;
   showUploadStatus(messages.uploading.replace("{percent}", 0));
-  const parts = whole ? await sendWhole(whole, id, token) : await sendEncrypted(file, publicKey, id, token);
-  const completed = await withRetries(() =>
-    request(`/api/files/${id}/complete`, { method: "POST", headers: { [UPLOAD_HEADER]: token }, body: String(parts) }),
-  );
-  if (completed.status === 413) throw new Refusal(messages.file_too_large);
-  if (!completed.ok) throw new Error(`HTTP ${completed.status}`);
-  $("upload-status").hidden = true;
+  const parts = whole ? await sendWhole(whole, base, token) : await sendEncrypted(file, [publicKey], base, token);
+  await completeUpload(base, token, parts);
   return id;
 };
 
@@ -505,34 +512,53 @@ const createRequest = async (event) => {
   }
 };
 
+const dropText = async (form, base, recipients) => {
+  const plaintext = new TextEncoder().encode(form.elements.secret.value);
+  const response = await fetch(`${base}/drop`, { method: "POST", body: encrypt_for(recipients, plaintext) });
+  if (response.status === 404) throw new Closed();
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+};
+
+const dropFile = async (form, base, recipients) => {
+  const file = form.elements.file.files[0];
+  if (file.size > Number(form.elements.file.dataset.max)) throw new Refusal(messages.file_too_large);
+  const name = encrypt_for(recipients, new TextEncoder().encode(file.name));
+  const response = await fetch(`${base}/file`, { method: "POST", body: name });
+  if (response.status === 404) throw new Closed();
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const { token } = await response.json();
+  showUploadStatus(messages.uploading.replace("{percent}", 0));
+  await completeUpload(base, token, await sendEncrypted(file, recipients, base, token));
+};
+
 const sendDrop = async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector("button[type=submit]");
+  const file = isFileMode(form);
   button.disabled = true;
   try {
     await init();
-    const plaintext = new TextEncoder().encode(form.elements.secret.value);
-    const ciphertext = encrypt_for([form.dataset.memberKey, form.dataset.rescueKey], plaintext);
-    const id = location.pathname.split("/").pop();
-    const response = await fetch(`/api/requests/${encodeURIComponent(id)}/drop`, { method: "POST", body: ciphertext });
-    if (response.status === 404) {
-      location.reload();
-      return;
-    }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const recipients = [form.dataset.memberKey, form.dataset.rescueKey];
+    const base = `/api/requests/${encodeURIComponent(location.pathname.split("/").pop())}`;
+    await (file ? dropFile : dropText)(form, base, recipients);
     form.hidden = true;
     $("error").hidden = true;
     $("dropped").hidden = false;
     lockLanguage();
-  } catch {
-    showError(messages.drop_failed);
+  } catch (error) {
+    if (error instanceof Closed) {
+      location.reload();
+      return;
+    }
+    if (file) $("upload-status").hidden = true;
+    showError(error instanceof Refusal ? error.message : messages.drop_failed);
     button.disabled = false;
   }
 };
 
 let memberSecret = null;
-let pendingRead = null;
+let pendingOpen = null;
 
 const showDrop = async (id) => {
   const response = await fetch(`/api/requests/${encodeURIComponent(id)}/drop`);
@@ -550,21 +576,47 @@ const showDrop = async (id) => {
   $("drop-reader").scrollIntoView({ block: "nearest" });
 };
 
+const downloadDrop = async (id, size) => {
+  const worker = await streamingWorker();
+  if (!worker && size > IN_MEMORY_MAX_BYTES) throw new Refusal(messages.browser_unsupported);
+  const response = await fetch(`/api/requests/${encodeURIComponent(id)}/file`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const { url, name } = await response.json();
+  let filename;
+  try {
+    filename = new TextDecoder().decode(decrypt(memberSecret, fromHex(name)));
+  } catch {
+    throw new Refusal(messages.drop_unreadable);
+  }
+  $("error").hidden = true;
+  $("download-status").textContent = messages.downloading;
+  $("download-status").hidden = false;
+  try {
+    if (worker) await streamToDisk(worker, { token: crypto.randomUUID(), url, key: memberSecret, name: filename });
+    else await decryptInMemory(memberSecret, url, filename);
+  } catch {
+    throw new Refusal(messages.download_failed);
+  } finally {
+    $("download-status").hidden = true;
+  }
+};
+
 const readDrop = async (event) => {
-  const { read: id } = event.currentTarget.dataset;
+  const { read: id, size } = event.currentTarget.dataset;
   if (!storedKey()) {
     showError(messages.no_local_key);
     return;
   }
   $("drop-reader").hidden = true;
+  const open = () => (size === undefined ? showDrop(id) : downloadDrop(id, Number(size)));
   if (!memberSecret) {
-    pendingRead = id;
+    pendingOpen = open;
     $("unlock").hidden = false;
     $("unlock-passphrase").focus();
     return;
   }
   try {
-    await showDrop(id);
+    await open();
   } catch (error) {
     showError(error instanceof Refusal ? error.message : messages.read_failed);
   }
@@ -584,7 +636,7 @@ const unlock = async (event) => {
     }
     form.reset();
     form.hidden = true;
-    await showDrop(pendingRead);
+    await pendingOpen();
   } catch (error) {
     showError(error instanceof Refusal ? error.message : messages.read_failed);
   } finally {
@@ -652,6 +704,7 @@ $("key-import")?.addEventListener("submit", importKey);
 $("regenerate")?.addEventListener("click", regenerate);
 $("request")?.addEventListener("submit", createRequest);
 $("drop")?.addEventListener("submit", sendDrop);
+$("drop")?.addEventListener("change", (event) => event.target.name === "kind" && chooseKind(event));
 $("unlock")?.addEventListener("submit", unlock);
 document.querySelectorAll("[data-read]").forEach((button) => button.addEventListener("click", readDrop));
 document.querySelectorAll("[data-delete]").forEach((button) => button.addEventListener("click", deleteRequest));

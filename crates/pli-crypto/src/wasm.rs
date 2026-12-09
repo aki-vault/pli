@@ -17,8 +17,9 @@ pub struct Encryptor(crate::StreamEncryptor);
 #[wasm_bindgen]
 impl Encryptor {
     #[wasm_bindgen(constructor)]
-    pub fn new(recipient: &str) -> Result<Encryptor, JsError> {
-        crate::StreamEncryptor::new(recipient)
+    pub fn new(recipients: Vec<String>) -> Result<Encryptor, JsError> {
+        let recipients: Vec<&str> = recipients.iter().map(String::as_str).collect();
+        crate::StreamEncryptor::for_recipients(&recipients)
             .map(Encryptor)
             .map_err(js_err)
     }

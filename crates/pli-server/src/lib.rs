@@ -328,15 +328,24 @@ pub fn app(
         .route("/api/files/{id}/parts/{number}", post(file_part))
         .route("/api/files/{id}/complete", post(complete_file))
         .route("/api/files/{id}/download", post(download_file));
-    let routes = if state.oidc.is_some() {
-        routes.merge(auth)
-    } else {
-        routes
-    };
-    let routes = if state.storage.is_some() {
-        routes.merge(files)
-    } else {
-        routes
+    let drop_files = Router::new()
+        .route(
+            "/api/requests/{id}/file",
+            post(requests::start_drop_file).get(requests::fetch_drop_file),
+        )
+        .route(
+            "/api/requests/{id}/parts/{number}",
+            post(requests::drop_part),
+        )
+        .route(
+            "/api/requests/{id}/complete",
+            post(requests::complete_drop_file),
+        );
+    let routes = match (&state.oidc, &state.storage) {
+        (Some(_), Some(_)) => routes.merge(auth).merge(files).merge(drop_files),
+        (Some(_), None) => routes.merge(auth),
+        (None, Some(_)) => routes.merge(files),
+        (None, None) => routes,
     };
     routes
         .layer(header(CACHE_CONTROL, "no-store"))
@@ -376,15 +385,32 @@ pub async fn purge(
 }
 
 pub async fn purge_files(store: &Store, storage: &Storage, now: i64) -> rusqlite::Result<usize> {
+    let files =
+        remove_objects(storage, store.stale_files(now)?, |id| store.forget_file(id)).await?;
+    let drops = remove_objects(storage, store.stale_drops(now)?, |id| {
+        store.forget_drop_file(id)
+    })
+    .await?;
+    Ok(files + drops)
+}
+
+async fn remove_objects(
+    storage: &Storage,
+    stale: Vec<(String, Option<String>)>,
+    forget: impl Fn(&str) -> rusqlite::Result<()>,
+) -> rusqlite::Result<usize> {
     let mut deleted = 0;
-    for (id, upload_id) in store.stale_files(now)? {
+    for (id, upload_id) in stale {
         let removed = match upload_id {
-            Some(upload_id) => storage.abort_upload(&id, &upload_id).await,
+            Some(upload_id) => match storage.abort_upload(&id, &upload_id).await {
+                Ok(()) => storage.delete(&id).await,
+                Err(e) => Err(e),
+            },
             None => storage.delete(&id).await,
         };
         match removed {
             Ok(()) => {
-                store.forget_file(&id)?;
+                forget(&id)?;
                 deleted += 1;
             }
             Err(e) => report("file deletion failed", e),
@@ -955,9 +981,7 @@ async fn create_file(
         Err(e) => Some(internal_error(e)),
     };
     if let Some(refusal) = refusal {
-        if let Err(e) = storage.abort_upload(&id, &upload_id).await {
-            report("upload abort failed", e);
-        }
+        abandon_upload(storage, &id, &upload_id).await;
         return refusal;
     }
     match &sender {
@@ -992,12 +1016,28 @@ fn anonymous_file(
     })
 }
 
-fn sender_upload(state: &AppState, id: &str, headers: &HeaderMap) -> Result<Upload, Response> {
-    let Some(token) = headers.get(UPLOAD_HEADER).map(HeaderValue::as_bytes) else {
-        return Err(StatusCode::NOT_FOUND.into_response());
-    };
-    let verifier = pli_crypto::token_verifier(token);
-    match state.store.upload(id, &verifier, now()) {
+type UploadLookup = fn(&Store, &str, &str, i64) -> rusqlite::Result<Option<Upload>>;
+
+fn upload_verifier(headers: &HeaderMap) -> Result<String, Response> {
+    headers
+        .get(UPLOAD_HEADER)
+        .map(|token| pli_crypto::token_verifier(token.as_bytes()))
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())
+}
+
+async fn abandon_upload(storage: &Storage, id: &str, upload_id: &str) {
+    if let Err(e) = storage.abort_upload(id, upload_id).await {
+        report("upload abort failed", e);
+    }
+}
+
+fn sender_upload(
+    state: &AppState,
+    id: &str,
+    verifier: &str,
+    lookup: UploadLookup,
+) -> Result<Upload, Response> {
+    match lookup(&state.store, id, verifier, now()) {
         Ok(Some(upload)) => Ok(upload),
         Ok(None) => Err(StatusCode::NOT_FOUND.into_response()),
         Err(e) => Err(internal_error(e)),
@@ -1012,10 +1052,12 @@ async fn file_part(
     let Some(storage) = &state.storage else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if !(1..=MAX_PARTS).contains(&number) {
-        return (StatusCode::BAD_REQUEST, "part number out of range").into_response();
+    if let Some(refusal) = part_number_refusal(number) {
+        return refusal;
     }
-    match sender_upload(&state, &id, &headers) {
+    match upload_verifier(&headers)
+        .and_then(|verifier| sender_upload(&state, &id, &verifier, Store::upload))
+    {
         Ok(Upload::Pending { size: Some(_), .. }) if number != 1 => (
             StatusCode::BAD_REQUEST,
             "an anonymous file is sent in one part",
@@ -1027,6 +1069,49 @@ async fn file_part(
         Ok(Upload::Finished) => StatusCode::NOT_FOUND.into_response(),
         Err(response) => response,
     }
+}
+
+fn part_number_refusal(number: u16) -> Option<Response> {
+    (!(1..=MAX_PARTS).contains(&number))
+        .then(|| (StatusCode::BAD_REQUEST, "part number out of range").into_response())
+}
+
+fn part_count(body: &str) -> Result<usize, Response> {
+    body.trim()
+        .parse()
+        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid part count").into_response())
+}
+
+enum Completion {
+    Done(i64),
+    TooLarge,
+}
+
+async fn complete_parts(
+    storage: &Storage,
+    id: &str,
+    upload_id: &str,
+    count: usize,
+    max_size: u64,
+) -> Result<Completion, Response> {
+    let parts = storage.parts(id, upload_id).await.map_err(|e| {
+        report("upload listing failed", e);
+        StatusCode::BAD_GATEWAY.into_response()
+    })?;
+    if !is_whole(&parts, count) {
+        return Err((StatusCode::CONFLICT, "parts missing").into_response());
+    }
+    let size: u64 = parts.iter().map(|part| part.size).sum();
+    if size > max_size {
+        return Ok(Completion::TooLarge);
+    }
+    if let Err(e) = storage.complete_upload(id, upload_id, &parts).await {
+        report("upload completion failed", e);
+        return Err(StatusCode::BAD_GATEWAY.into_response());
+    }
+    i64::try_from(size)
+        .map(Completion::Done)
+        .map_err(|_| internal_error("upload size overflows"))
 }
 
 fn is_whole(parts: &[Part], count: usize) -> bool {
@@ -1046,42 +1131,28 @@ async fn complete_file(
     let Some(storage) = &state.storage else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(count) = count.trim().parse::<usize>() else {
-        return (StatusCode::BAD_REQUEST, "invalid part count").into_response();
+    let count = match part_count(&count) {
+        Ok(count) => count,
+        Err(refusal) => return refusal,
     };
-    let (upload_id, reserved) = match sender_upload(&state, &id, &headers) {
+    let (upload_id, reserved) = match upload_verifier(&headers)
+        .and_then(|verifier| sender_upload(&state, &id, &verifier, Store::upload))
+    {
         Ok(Upload::Pending { upload_id, size }) => (upload_id, size),
         Ok(Upload::Finished) => return StatusCode::NO_CONTENT.into_response(),
         Err(response) => return response,
     };
-    let parts = match storage.parts(&id, &upload_id).await {
-        Ok(parts) => parts,
-        Err(e) => {
-            report("upload listing failed", e);
-            return StatusCode::BAD_GATEWAY.into_response();
-        }
-    };
-    if !is_whole(&parts, count) {
-        return (StatusCode::CONFLICT, "parts missing").into_response();
-    }
-    let size: u64 = parts.iter().map(|part| part.size).sum();
     let max_size = reserved.map_or(MAX_STORED_BYTES, |reserved| reserved as u64);
-    if size > max_size {
-        return match state.store.remove(&id, now()) {
+    match complete_parts(storage, &id, &upload_id, count, max_size).await {
+        Ok(Completion::Done(size)) => match state.store.finish_upload(&id, size) {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => internal_error(e),
+        },
+        Ok(Completion::TooLarge) => match state.store.remove(&id, now()) {
             Ok(_) => (StatusCode::PAYLOAD_TOO_LARGE, "file too large").into_response(),
             Err(e) => internal_error(e),
-        };
-    }
-    if let Err(e) = storage.complete_upload(&id, &upload_id, &parts).await {
-        report("upload completion failed", e);
-        return StatusCode::BAD_GATEWAY.into_response();
-    }
-    let Ok(size) = i64::try_from(size) else {
-        return internal_error("upload size overflows");
-    };
-    match state.store.finish_upload(&id, size) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => internal_error(e),
+        },
+        Err(response) => response,
     }
 }
 
