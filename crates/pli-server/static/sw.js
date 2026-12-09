@@ -28,8 +28,10 @@ self.addEventListener("fetch", (event) => {
   event.waitUntil(finished.promise);
 });
 
-const attachment = (name) =>
-  `attachment; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+const asciiName = (name) => name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+const encodedName = (name) =>
+  encodeURIComponent(name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+const attachment = (name) => `attachment; filename="${asciiName(name)}"; filename*=UTF-8''${encodedName(name)}`;
 
 const pace = async (sent, started) => {
   const ahead = sent / MAX_BYTES_PER_SECOND - (performance.now() - started) / 1000;
