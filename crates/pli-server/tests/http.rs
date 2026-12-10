@@ -349,6 +349,29 @@ async fn pages_and_api_send_strict_privacy_headers() {
 }
 
 #[tokio::test]
+async fn every_response_isolates_the_window_and_denies_device_features() {
+    let server = Server::start();
+    let id = server.create("1h", AGE_FILE).await;
+
+    for (method, uri) in [
+        (Method::GET, "/".to_string()),
+        (Method::POST, format!("/api/secrets/{id}/reveal")),
+        (Method::GET, "/assets/pli.db".to_string()),
+        (Method::GET, "/nowhere".to_string()),
+    ] {
+        let (_, headers, _) = server.send(method, &uri, b"").await;
+        assert_eq!(
+            headers["cross-origin-opener-policy"], "same-origin",
+            "{uri}"
+        );
+        let policy = headers["permissions-policy"].to_str().unwrap();
+        for feature in ["camera=()", "microphone=()", "geolocation=()"] {
+            assert!(policy.contains(feature), "{uri}: {policy}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_protected_secret_survives_a_wrong_or_missing_token_and_opens_with_the_right_one() {
     let server = Server::start();
     let (_, id) = server.create_protected(VERIFIER).await;
