@@ -108,6 +108,7 @@ pub const MESSAGES: Messages = Messages {
         too_many_attempts: "Trop d'essais : le secret a été détruit.",
         not_found: "Secret introuvable ou déjà lu.",
         decrypt_failed: "Le secret n'a pas pu être déchiffré.",
+        unreadable_destroyed: "Le secret n'a pas pu être déchiffré, et il est déjà détruit sur le serveur. Demandez à l'expéditeur de le renvoyer.",
         anonymous_closed: "Les envois anonymes viennent d'être fermés sur ce service.",
         too_long: "Un envoi anonyme est limité à 10 Ko de texte. Connectez-vous pour envoyer plus.",
         too_many_shares: "Trop d'envois anonymes depuis votre adresse. Réessayez dans une heure.",

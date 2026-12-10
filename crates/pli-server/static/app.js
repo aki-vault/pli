@@ -243,6 +243,7 @@ const reveal = async () => {
   const id = location.pathname.split("/").pop();
   const button = $("reveal-button");
   button.disabled = true;
+  let read = false;
   try {
     await init();
     if (!is_valid_identity(key)) {
@@ -272,6 +273,7 @@ const reveal = async () => {
       return;
     }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    read = true;
     const ciphertext = new Uint8Array(await response.arrayBuffer());
     const plaintext = isProtected ? decrypt_with_passphrase(key, passphrase, ciphertext) : decrypt(key, ciphertext);
     $("plaintext").value = new TextDecoder().decode(plaintext);
@@ -281,7 +283,8 @@ const reveal = async () => {
     $("revealed").hidden = false;
     lockLanguage();
   } catch {
-    showError(messages.decrypt_failed);
+    $("reveal").hidden = read;
+    showError(read ? messages.unreadable_destroyed : messages.decrypt_failed);
   }
 };
 

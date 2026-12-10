@@ -126,6 +126,7 @@ pub struct ScriptMessages {
     pub too_many_attempts: &'static str,
     pub not_found: &'static str,
     pub decrypt_failed: &'static str,
+    pub unreadable_destroyed: &'static str,
     pub anonymous_closed: &'static str,
     pub too_long: &'static str,
     pub too_many_shares: &'static str,

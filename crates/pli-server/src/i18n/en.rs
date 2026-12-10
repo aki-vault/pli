@@ -108,6 +108,7 @@ pub const MESSAGES: Messages = Messages {
         too_many_attempts: "Too many attempts: the secret has been destroyed.",
         not_found: "Secret not found or already read.",
         decrypt_failed: "The secret could not be decrypted.",
+        unreadable_destroyed: "The secret could not be decrypted, and the server has already destroyed it. Ask the sender to share it again.",
         anonymous_closed: "Anonymous sharing has just been closed on this service.",
         too_long: "An anonymous share is limited to 10 KB of text. Log in to send more.",
         too_many_shares: "Too many anonymous shares from your address. Try again in an hour.",
