@@ -55,7 +55,7 @@ impl Team {
 
     fn share(&self, id: &str, created_at: i64, expires_at: i64) {
         self.store
-            .insert(id, AGE_FILE, created_at, expires_at, None, Some(&ALICE))
+            .insert(id, AGE_FILE, created_at, expires_at, None, &ALICE)
             .unwrap();
     }
 
@@ -168,7 +168,7 @@ async fn destroying_a_share_after_too_many_wrong_passphrases_mails_its_creator()
             CREATED_AT,
             now() + ONE_HOUR,
             Some(VERIFIER),
-            Some(&ALICE),
+            &ALICE,
         )
         .unwrap();
 

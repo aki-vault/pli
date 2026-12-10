@@ -291,12 +291,12 @@ fn a_share_nobody_opened_before_its_deadline_reads_as_expired() {
             deadline - 3_600,
             deadline,
             None,
-            Some(&pli_server::Entry {
+            &pli_server::Entry {
                 owner: "alice",
                 email: None,
                 label: None,
                 language: Language::Fr,
-            }),
+            },
         )
         .unwrap();
 
@@ -535,4 +535,28 @@ async fn the_cli_learns_where_and_as_whom_to_log_in() {
     let login: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(login["issuer"], server.provider.url);
     assert_eq!(login["client_id"], "pli");
+}
+
+#[tokio::test]
+async fn anonymous_texts_stop_at_the_stored_cap_and_get_their_space_back_once_read() {
+    let one_text = Anonymous {
+        stored_bytes: AGE_FILE.len(),
+        ..Anonymous::default()
+    };
+    let server = TeamServer::start_with(None, one_text).await;
+    let session = server.session(ALICE).await;
+    let first = server.create_anonymously().await;
+
+    let full = server
+        .send(Method::POST, "/api/secrets?expires=1h", &[], AGE_FILE)
+        .await;
+    let team = server.create_as(("cookie", &session), "1h").await;
+    server.reveal(&first).await;
+    let freed = server
+        .send(Method::POST, "/api/secrets?expires=1h", &[], AGE_FILE)
+        .await;
+
+    assert_eq!(full.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(team.status, StatusCode::CREATED);
+    assert_eq!(freed.status, StatusCode::CREATED);
 }

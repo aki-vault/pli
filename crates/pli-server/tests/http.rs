@@ -267,6 +267,34 @@ async fn the_purge_keeps_secrets_that_have_not_expired() {
 }
 
 #[tokio::test]
+async fn an_anonymous_text_gives_its_stored_space_back_once_purged() {
+    let one_text = Anonymous {
+        stored_bytes: AGE_FILE.len(),
+        ..Anonymous::default()
+    };
+    let server = Server::start_with(Language::Fr, one_text);
+    server.create("1h", AGE_FILE).await;
+
+    let (full, _, _) = server
+        .send(Method::POST, "/api/secrets?expires=1h", AGE_FILE)
+        .await;
+    pli_server::purge(
+        &server.store,
+        None,
+        &Default::default(),
+        pli_server::now() + ONE_HOUR_LATER,
+    )
+    .await
+    .unwrap();
+    let (freed, _, _) = server
+        .send(Method::POST, "/api/secrets?expires=1h", AGE_FILE)
+        .await;
+
+    assert_eq!(full, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(freed, StatusCode::CREATED);
+}
+
+#[tokio::test]
 async fn opening_the_link_shows_a_button_without_consuming_the_secret() {
     let server = Server::start();
     let id = server.create("1h", AGE_FILE).await;

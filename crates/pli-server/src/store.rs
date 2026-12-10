@@ -205,18 +205,31 @@ impl Store {
         now: i64,
         expires_at: i64,
         verifier: Option<&str>,
-        entry: Option<&Entry>,
+        entry: &Entry,
     ) -> rusqlite::Result<()> {
         let conn = self.conn();
         let transaction = conn.unchecked_transaction()?;
-        transaction.execute(
-            "INSERT INTO secrets (id, ciphertext, expires_at, verifier) VALUES (?1, ?2, ?3, ?4)",
-            params![id, ciphertext, expires_at, verifier],
-        )?;
-        if let Some(entry) = entry {
-            journal(&transaction, id, now, expires_at, entry)?;
-        }
+        insert_secret(&transaction, id, ciphertext, expires_at, verifier)?;
+        journal(&transaction, id, now, expires_at, entry)?;
         transaction.commit()
+    }
+
+    pub(crate) fn insert_anonymous(
+        &self,
+        id: &str,
+        ciphertext: &[u8],
+        expires_at: i64,
+        verifier: Option<&str>,
+        stored_cap: i64,
+    ) -> rusqlite::Result<bool> {
+        let conn = self.conn();
+        let transaction = conn.unchecked_transaction()?;
+        if anonymous_stored(&transaction)? + ciphertext.len() as i64 > stored_cap {
+            return Ok(false);
+        }
+        insert_secret(&transaction, id, ciphertext, expires_at, verifier)?;
+        transaction.commit()?;
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -795,10 +808,26 @@ fn journal(
     Ok(())
 }
 
+fn insert_secret(
+    conn: &Connection,
+    id: &str,
+    ciphertext: &[u8],
+    expires_at: i64,
+    verifier: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO secrets (id, ciphertext, expires_at, verifier) VALUES (?1, ?2, ?3, ?4)",
+        params![id, ciphertext, expires_at, verifier],
+    )?;
+    Ok(())
+}
+
 fn anonymous_stored(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
-        "SELECT COALESCE(SUM(size), 0) FROM files
-         WHERE NOT EXISTS (SELECT 1 FROM shares WHERE shares.id = files.id)",
+        "SELECT (SELECT COALESCE(SUM(size), 0) FROM files
+                 WHERE NOT EXISTS (SELECT 1 FROM shares WHERE shares.id = files.id))
+              + (SELECT COALESCE(SUM(length(ciphertext)), 0) FROM secrets
+                 WHERE NOT EXISTS (SELECT 1 FROM shares WHERE shares.id = secrets.id))",
         [],
         |row| row.get(0),
     )

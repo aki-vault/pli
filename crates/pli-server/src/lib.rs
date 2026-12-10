@@ -854,21 +854,30 @@ async fn create_secret(
         Ok(id) => id,
         Err(e) => return internal_error(e),
     };
-    match state.store.insert(
-        &id,
-        &body,
-        created_at,
-        created_at + params.expires.seconds(),
-        verifier,
-        entry.as_ref(),
-    ) {
-        Ok(()) => {
+    let expires_at = created_at + params.expires.seconds();
+    let inserted = match &entry {
+        Some(entry) => state
+            .store
+            .insert(&id, &body, created_at, expires_at, verifier, entry)
+            .map(|()| true),
+        None => {
+            let Ok(stored_cap) = i64::try_from(state.anonymous.stored_bytes) else {
+                return internal_error("anonymous storage cap overflows");
+            };
+            state
+                .store
+                .insert_anonymous(&id, &body, expires_at, verifier, stored_cap)
+        }
+    };
+    match inserted {
+        Ok(true) => {
             match owner {
                 Some(_) => state.metrics.created_by_team(),
                 None => state.metrics.created_anonymously(body.len()),
             }
             (StatusCode::CREATED, id).into_response()
         }
+        Ok(false) => storage_full(),
         Err(e) => internal_error(e),
     }
 }
@@ -979,13 +988,7 @@ async fn create_file(
     );
     let refusal = match inserted {
         Ok(true) => None,
-        Ok(false) => Some(
-            (
-                StatusCode::INSUFFICIENT_STORAGE,
-                "anonymous storage is full",
-            )
-                .into_response(),
-        ),
+        Ok(false) => Some(storage_full()),
         Err(e) => Some(internal_error(e)),
     };
     if let Some(refusal) = refusal {
@@ -997,6 +1000,14 @@ async fn create_file(
         Sender::Anonymous { size, .. } => state.metrics.created_anonymously(*size as usize),
     }
     (StatusCode::CREATED, Json(NewFile { id, token })).into_response()
+}
+
+fn storage_full() -> Response {
+    (
+        StatusCode::INSUFFICIENT_STORAGE,
+        "anonymous storage is full",
+    )
+        .into_response()
 }
 
 fn anonymous_file(

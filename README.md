@@ -55,7 +55,7 @@ All settings are environment variables. A blank value counts as unset. The serve
 | `PLI_ANONYMOUS_TEXT_BYTES` | `10240` | Largest anonymous text, in bytes. The server only sees ciphertext, so it allows 2 KiB more for the age envelope. Beyond that: 413. |
 | `PLI_ANONYMOUS_FILE_BYTES` | `10485760` | Largest anonymous file, in bytes (10 MiB). An anonymous file goes up in a single part whose size is announced first and signed into the upload URL, so the bucket refuses anything else. Beyond that: 413. |
 | `PLI_ANONYMOUS_BYTES_PER_HOUR` | `104857600` | Bytes one address may send anonymously per sliding hour (100 MiB), texts and files together. Beyond that: 429. |
-| `PLI_ANONYMOUS_STORED_BYTES` | `2147483648` | Space all anonymous files may take in the bucket at once (2 GiB), counted from their announced size until the purge deletes them. Beyond that, anonymous files are refused with 507; team members are not affected. |
+| `PLI_ANONYMOUS_STORED_BYTES` | `2147483648` | Space all anonymous shares may take at once (2 GiB): files in the bucket, counted from their announced size until the purge deletes them, and texts in the database, until they are read or expire. Beyond that, anonymous shares are refused with 507; team members are not affected. |
 | `PLI_CLIENT_IP_HEADER` | none | Header your reverse proxy sets with the client address, such as `x-forwarded-for`. Without it, every client is counted under the proxy's address. |
 
 The per-address quota reads the last value of `PLI_CLIENT_IP_HEADER`, the one your proxy appended. Values on the left come from the client and can be forged. This holds only if:
