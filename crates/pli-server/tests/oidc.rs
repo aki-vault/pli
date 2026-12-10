@@ -241,8 +241,12 @@ async fn the_read_receipt_goes_to_the_member_address_with_the_label_they_typed()
     let id = server
         .send(
             Method::POST,
-            "/api/secrets?expires=1d&label=Acc%C3%A8s%20FTP%2C%20AVL-27",
-            &[("cookie", &alice), ("sec-fetch-site", "same-origin")],
+            "/api/secrets?expires=1d",
+            &[
+                ("cookie", &alice),
+                ("sec-fetch-site", "same-origin"),
+                ("pli-label", "Acc%C3%A8s%20FTP%2C%20AVL-27"),
+            ],
             AGE_FILE,
         )
         .await
@@ -270,8 +274,12 @@ async fn a_label_with_a_line_break_is_refused() {
     let created = server
         .send(
             Method::POST,
-            "/api/secrets?expires=1d&label=FTP%0D%0ABcc%3A%20eve%40example.org",
-            &[("cookie", &alice), ("sec-fetch-site", "same-origin")],
+            "/api/secrets?expires=1d",
+            &[
+                ("cookie", &alice),
+                ("sec-fetch-site", "same-origin"),
+                ("pli-label", "FTP%0D%0ABcc%3A%20eve%40example.org"),
+            ],
             AGE_FILE,
         )
         .await;

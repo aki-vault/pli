@@ -28,14 +28,7 @@ async fn requested_by(server: &FileServer, account: Account) -> String {
         .send(Method::PUT, "/api/key", Some(&token), key.public.as_bytes())
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, id) = server
-        .send(
-            Method::POST,
-            "/api/requests?expires=1d&label=Dump",
-            Some(&token),
-            b"",
-        )
-        .await;
+    let (status, id) = server.create_request(&token, "Dump").await;
     assert_eq!(status, StatusCode::CREATED);
     String::from_utf8(id).unwrap()
 }

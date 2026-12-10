@@ -178,7 +178,7 @@ pub(crate) async fn create_request(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(Some(label)) = valid_label(params.label.as_deref()) else {
+    let Some(Some(label)) = valid_label(&headers) else {
         return (StatusCode::BAD_REQUEST, "label required").into_response();
     };
     let owner = match member(&state, &method, &headers).await {
@@ -194,7 +194,7 @@ pub(crate) async fn create_request(
     let entry = Entry {
         owner: &owner.subject,
         email: owner.email.as_deref(),
-        label: Some(label),
+        label: Some(&label),
         language: Language::negotiate(&headers, state.site.default_language),
     };
     let id = match random_hex(ID_BYTES) {

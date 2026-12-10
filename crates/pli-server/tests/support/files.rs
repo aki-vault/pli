@@ -108,6 +108,18 @@ impl FileServer {
         (status, body.to_vec())
     }
 
+    pub async fn create_request(&self, token: &str, label: &str) -> (StatusCode, Vec<u8>) {
+        let request = Request::post("/api/requests?expires=1d")
+            .header("authorization", format!("Bearer {token}"))
+            .header("pli-label", label)
+            .body(Body::empty())
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, body.to_vec())
+    }
+
     pub async fn create_anonymously(&self, query: &str, address: &str) -> (StatusCode, Value) {
         let request = Request::post(format!("/api/files?{query}"))
             .header("x-forwarded-for", address)

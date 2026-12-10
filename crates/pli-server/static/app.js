@@ -30,6 +30,7 @@ const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 const WORKER_PING_MS = 10 * 1000;
 const WORKER_START_MS = 30 * 1000;
 const UPLOAD_HEADER = "Pli-Upload";
+const LABEL_HEADER = "Pli-Label";
 const WORKER_SCOPE = "/assets/";
 const REVOKE_AFTER_MS = 60 * 1000;
 const KEY_STORAGE = "pli.key";
@@ -79,14 +80,18 @@ const chooseFile = (event) => {
   $("dump-warning").hidden = !(file && DUMP_NAME.test(file.name));
 };
 
-const shareText = async (form, secretKey, publicKey, query) => {
+const labelHeaders = (label) => (label ? { [LABEL_HEADER]: encodeURIComponent(label) } : {});
+
+const shareText = async (form, secretKey, publicKey, query, labelled) => {
   const plaintext = new TextEncoder().encode(form.elements.secret.value);
   const protect = form.elements.protect.checked;
   const passphrase = form.elements.passphrase.value;
   const ciphertext = protect
     ? encrypt_with_passphrase(publicKey, passphrase, plaintext)
     : encrypt(publicKey, plaintext);
-  const headers = protect ? { "Pli-Verifier": token_verifier(passphrase_token(secretKey, passphrase)) } : {};
+  const headers = protect
+    ? { ...labelled, "Pli-Verifier": token_verifier(passphrase_token(secretKey, passphrase)) }
+    : labelled;
   const response = await fetch(`/api/secrets?${query}`, { method: "POST", headers, body: ciphertext });
   if (REFUSALS[response.status]) throw new Refusal(messages[REFUSALS[response.status]]);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -169,7 +174,7 @@ const completeUpload = async (base, token, parts) => {
   $("upload-status").hidden = true;
 };
 
-const shareFile = async (form, publicKey, query) => {
+const shareFile = async (form, publicKey, query, labelled) => {
   const file = form.elements.file.files[0];
   const anonymous = "anonymous" in form.dataset;
   if (file.size > Number(form.elements.file.dataset.max)) {
@@ -178,7 +183,7 @@ const shareFile = async (form, publicKey, query) => {
   const whole = anonymous ? await encryptWhole(file, publicKey) : null;
   if (whole) query.set("size", whole.size);
   const name = encrypt(publicKey, new TextEncoder().encode(file.name));
-  const response = await fetch(`/api/files?${query}`, { method: "POST", body: name });
+  const response = await fetch(`/api/files?${query}`, { method: "POST", headers: labelled, body: name });
   if (FILE_REFUSALS[response.status]) throw new Refusal(messages[FILE_REFUSALS[response.status]]);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const { id, token } = await response.json();
@@ -199,10 +204,11 @@ const share = async (event) => {
     await init();
     const [secretKey, publicKey] = generate_identity();
     const query = new URLSearchParams({ expires: form.elements.expires.value });
-    const label = form.elements.label?.value.trim();
-    if (label) query.set("label", label);
+    const labelled = labelHeaders(form.elements.label?.value.trim());
     const protect = !file && form.elements.protect.checked;
-    const id = file ? await shareFile(form, publicKey, query) : await shareText(form, secretKey, publicKey, query);
+    const id = file
+      ? await shareFile(form, publicKey, query, labelled)
+      : await shareText(form, secretKey, publicKey, query, labelled);
     form.hidden = true;
     $("link").value = `${location.origin}/s/${id}#${protect ? PROTECTED : ""}${secretKey}`;
     $("passphrase-reminder").hidden = !protect;
@@ -497,8 +503,9 @@ const createRequest = async (event) => {
   const button = form.querySelector("button[type=submit]");
   button.disabled = true;
   try {
-    const query = new URLSearchParams({ expires: form.elements.expires.value, label: form.elements.label.value.trim() });
-    const response = await fetch(`/api/requests?${query}`, { method: "POST" });
+    const query = new URLSearchParams({ expires: form.elements.expires.value });
+    const headers = labelHeaders(form.elements.label.value.trim());
+    const response = await fetch(`/api/requests?${query}`, { method: "POST", headers });
     if (response.status === 409) throw new Refusal(messages.key_missing);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     form.hidden = true;

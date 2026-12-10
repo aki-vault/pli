@@ -10,6 +10,7 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_POLL_SECONDS: u64 = 5;
 const SLOW_DOWN_SECONDS: u64 = 5;
 const EXPIRY_MARGIN_SECONDS: u64 = 60;
+const LABEL_HEADER: &str = "pli-label";
 pub(crate) const REQUEST_PATH: &str = "/d/";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -252,10 +253,15 @@ pub(crate) fn member_refusal(status: StatusCode) -> Error {
     }
 }
 
+fn percent_encoded(text: &str) -> String {
+    text.bytes().map(|byte| format!("%{byte:02X}")).collect()
+}
+
 pub fn request(member: &Member, label: &str, expires: Expiry) -> Result<String, Error> {
     let request = Client::new()
         .post(format!("{}/api/requests", member.server))
-        .query(&[("label", label), ("expires", expires.as_str())]);
+        .query(&[("expires", expires.as_str())])
+        .header(LABEL_HEADER, percent_encoded(label));
     let response = member.authorize(request)?.send()?;
     if response.status() != StatusCode::CREATED {
         return Err(member_refusal(response.status()));

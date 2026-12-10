@@ -65,6 +65,7 @@ const ANONYMOUS_STORED_BYTES: usize = 2 * 1_024 * 1_024 * 1_024;
 const AGE_ENVELOPE_BYTES: usize = 2 * 1_024;
 const FILE_NAME_BYTES: usize = 1_024;
 const UPLOAD_HEADER: &str = "pli-upload";
+const LABEL_HEADER: &str = "pli-label";
 const PART_URL_TTL: Duration = Duration::from_secs(15 * 60);
 const MAX_FILE_BYTES: u64 = 5 * 1_024 * 1_024 * 1_024;
 const STREAM_CHUNK_BYTES: u64 = 64 * 1_024;
@@ -191,7 +192,6 @@ impl Expiry {
 #[derive(Deserialize)]
 struct CreateParams {
     expires: Expiry,
-    label: Option<String>,
     size: Option<usize>,
 }
 
@@ -736,14 +736,19 @@ async fn log_out(State(state): State<AppState>, headers: HeaderMap) -> Response 
     redirect("/", &[set_cookie(SESSION_COOKIE, "", 0, secure)])
 }
 
-fn valid_label(label: Option<&str>) -> Option<Option<&str>> {
-    match label.map(str::trim).filter(|label| !label.is_empty()) {
-        Some(label)
-            if label.chars().count() > LABEL_MAX_CHARS || label.chars().any(char::is_control) =>
-        {
+fn valid_label(headers: &HeaderMap) -> Option<Option<String>> {
+    let Some(value) = headers.get(LABEL_HEADER) else {
+        return Some(None);
+    };
+    let label = percent_encoding::percent_decode(value.as_bytes())
+        .decode_utf8()
+        .ok()?;
+    match label.trim() {
+        "" => Some(None),
+        label if label.chars().count() > LABEL_MAX_CHARS || label.chars().any(char::is_control) => {
             None
         }
-        label => Some(label),
+        label => Some(Some(label.to_string())),
     }
 }
 
@@ -833,7 +838,7 @@ async fn create_secret(
         Some(Ok(value)) if is_sha256_hex(value) => Some(value),
         Some(_) => return (StatusCode::BAD_REQUEST, "invalid verifier").into_response(),
     };
-    let Some(label) = valid_label(params.label.as_deref()) else {
+    let Some(label) = valid_label(&headers) else {
         return (StatusCode::BAD_REQUEST, "invalid label").into_response();
     };
     let owner = match member(&state, &method, &headers).await {
@@ -853,7 +858,7 @@ async fn create_secret(
     let entry = owner.as_ref().map(|owner| Entry {
         owner: &owner.subject,
         email: owner.email.as_deref(),
-        label,
+        label: label.as_deref(),
         language: Language::negotiate(&headers, state.site.default_language),
     });
     let created_at = now();
@@ -953,7 +958,7 @@ async fn create_file(
     if !name.starts_with(AGE_HEADER) || name.len() > FILE_NAME_BYTES + AGE_ENVELOPE_BYTES {
         return (StatusCode::BAD_REQUEST, "not an encrypted file name").into_response();
     }
-    let Some(label) = valid_label(params.label.as_deref()) else {
+    let Some(label) = valid_label(&headers) else {
         return (StatusCode::BAD_REQUEST, "invalid label").into_response();
     };
     let owner = match member(&state, &method, &headers).await {
@@ -964,7 +969,7 @@ async fn create_file(
         Some(owner) => Sender::Team(Entry {
             owner: &owner.subject,
             email: owner.email.as_deref(),
-            label,
+            label: label.as_deref(),
             language: Language::negotiate(&headers, state.site.default_language),
         }),
         None => match anonymous_file(&state, &params, &headers, peer) {

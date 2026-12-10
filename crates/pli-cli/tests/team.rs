@@ -31,12 +31,13 @@ fn a_member_logs_in_from_the_terminal_and_asks_a_client_for_a_drop() {
     team.give_key(BOB);
 
     team.log_in(&tokens, BOB);
-    let link = pli_cli::request(&Member::new(&team.url, &tokens), "FTP", Expiry::Week).unwrap();
+    let link =
+        pli_cli::request(&Member::new(&team.url, &tokens), "Accès FTP", Expiry::Week).unwrap();
 
     let id = link.strip_prefix(&format!("{}/d/", team.url)).unwrap();
     let page = reqwest::blocking::get(&link).unwrap().text().unwrap();
     assert!(!id.is_empty());
-    assert!(page.contains("FTP"));
+    assert!(page.contains("Accès FTP"));
 }
 
 #[test]

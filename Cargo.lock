@@ -3020,6 +3020,7 @@ dependencies = [
  "http-body-util",
  "lettre",
  "openidconnect",
+ "percent-encoding",
  "pli-crypto",
  "reqwest 0.13.5",
  "rusqlite",

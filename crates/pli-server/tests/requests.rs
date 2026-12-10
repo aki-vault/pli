@@ -23,12 +23,19 @@ async fn member_with_key(server: &TeamServer, account: Account) -> String {
     session
 }
 
-async fn request(server: &TeamServer, credentials: (&str, &str), query: &str) -> Reply {
+async fn request(
+    server: &TeamServer,
+    credentials: (&str, &str),
+    expires: &str,
+    label: Option<&str>,
+) -> Reply {
+    let mut headers = vec![credentials, ("sec-fetch-site", "same-origin")];
+    headers.extend(label.map(|label| ("pli-label", label)));
     server
         .send(
             Method::POST,
-            &format!("/api/requests?{query}"),
-            &[credentials, ("sec-fetch-site", "same-origin")],
+            &format!("/api/requests?expires={expires}"),
+            &headers,
             b"",
         )
         .await
@@ -56,7 +63,7 @@ async fn read(server: &TeamServer, credentials: (&str, &str), id: &str) -> Reply
 async fn a_request_takes_one_drop_that_its_member_reads_back() {
     let server = TeamServer::start().await;
     let bob = member_with_key(&server, BOB).await;
-    let created = request(&server, ("cookie", &bob), "expires=1w&label=FTP").await;
+    let created = request(&server, ("cookie", &bob), "1w", Some("FTP")).await;
 
     let first = fill(&server, &created.body, DROP).await;
     let second = fill(&server, &created.body, DROP).await;
@@ -73,7 +80,7 @@ async fn a_request_takes_one_drop_that_its_member_reads_back() {
 async fn an_anonymous_visitor_cannot_create_a_request() {
     let server = TeamServer::start().await;
 
-    let created = request(&server, ("x-nobody", "1"), "expires=1w&label=FTP").await;
+    let created = request(&server, ("x-nobody", "1"), "1w", Some("FTP")).await;
 
     assert_eq!(created.status, StatusCode::FORBIDDEN);
 }
@@ -83,13 +90,13 @@ async fn a_member_creates_requests_only_once_they_have_a_key() {
     let server = TeamServer::start().await;
     let bob = server.session(BOB).await;
 
-    let created = request(&server, ("cookie", &bob), "expires=1w&label=FTP").await;
+    let created = request(&server, ("cookie", &bob), "1w", Some("FTP")).await;
 
     assert_eq!(created.status, StatusCode::CONFLICT);
 }
 
 async fn filled_request(server: &TeamServer, session: &str) -> String {
-    let id = request(server, ("cookie", session), "expires=1d&label=FTP")
+    let id = request(server, ("cookie", session), "1d", Some("FTP"))
         .await
         .body;
     assert_eq!(fill(server, &id, DROP).await, StatusCode::NO_CONTENT);
@@ -173,7 +180,7 @@ async fn the_member_deletes_a_drop_before_its_seven_days() {
 async fn a_deleted_request_no_longer_takes_a_drop() {
     let server = TeamServer::start().await;
     let bob = member_with_key(&server, BOB).await;
-    let id = request(&server, ("cookie", &bob), "expires=1d&label=FTP")
+    let id = request(&server, ("cookie", &bob), "1d", Some("FTP"))
         .await
         .body;
 
@@ -190,13 +197,9 @@ async fn a_drop_mails_the_member_who_asked_without_its_content() {
     let mailer = Mailer::new(&inbox.url, "pli@vault.example").unwrap();
     let server = TeamServer::start_with(Some(mailer), Anonymous::default()).await;
     let bob = member_with_key(&server, BOB).await;
-    let id = request(
-        &server,
-        ("cookie", &bob),
-        "expires=1d&label=Acc%C3%A8s%20FTP",
-    )
-    .await
-    .body;
+    let id = request(&server, ("cookie", &bob), "1d", Some("Acc%C3%A8s%20FTP"))
+        .await
+        .body;
 
     fill(&server, &id, DROP).await;
     let mail = inbox.next().await;
@@ -214,13 +217,9 @@ async fn the_drop_page_encrypts_for_the_member_and_the_rescue_key_until_the_drop
     let bob = server.session(BOB).await;
     let key = pli_crypto::generate_identity();
     server.put_key(("cookie", &bob), "", &key.public).await;
-    let id = request(
-        &server,
-        ("cookie", &bob),
-        "expires=1d&label=Acc%C3%A8s%20FTP",
-    )
-    .await
-    .body;
+    let id = request(&server, ("cookie", &bob), "1d", Some("Acc%C3%A8s%20FTP"))
+        .await
+        .body;
 
     let open = server
         .send(Method::GET, &format!("/d/{id}"), &[], b"")
@@ -244,22 +243,13 @@ async fn the_requests_page_lists_the_member_requests_and_what_became_of_them() {
     let server = TeamServer::start().await;
     let bob = member_with_key(&server, BOB).await;
     let alice = member_with_key(&server, ALICE).await;
-    let waiting = request(&server, ("cookie", &bob), "expires=1w&label=Base%20MySQL")
+    let waiting = request(&server, ("cookie", &bob), "1w", Some("Base%20MySQL"))
         .await
         .body;
-    let received = request(
-        &server,
-        ("cookie", &bob),
-        "expires=1w&label=Acc%C3%A8s%20FTP",
-    )
-    .await
-    .body;
-    request(
-        &server,
-        ("cookie", &alice),
-        "expires=1w&label=Cl%C3%A9%20SSH",
-    )
-    .await;
+    let received = request(&server, ("cookie", &bob), "1w", Some("Acc%C3%A8s%20FTP"))
+        .await
+        .body;
+    request(&server, ("cookie", &alice), "1w", Some("Cl%C3%A9%20SSH")).await;
     fill(&server, &received, DROP).await;
 
     let page = server
@@ -282,8 +272,8 @@ async fn a_request_needs_a_label() {
     let server = TeamServer::start().await;
     let bob = member_with_key(&server, BOB).await;
 
-    let unlabelled = request(&server, ("cookie", &bob), "expires=1w").await;
-    let blank = request(&server, ("cookie", &bob), "expires=1w&label=%20%20").await;
+    let unlabelled = request(&server, ("cookie", &bob), "1w", None).await;
+    let blank = request(&server, ("cookie", &bob), "1w", Some("%20%20")).await;
 
     assert_eq!(unlabelled.status, StatusCode::BAD_REQUEST);
     assert_eq!(blank.status, StatusCode::BAD_REQUEST);
