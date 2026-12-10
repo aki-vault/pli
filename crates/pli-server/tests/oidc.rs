@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use pli_server::{Anonymous, Language, Mailer, ShareStatus, Store};
 use provider::{ALICE, BOB, CAROL, CLIENT, OTHER_CLIENT_ID, outage_token};
 use smtp::Inbox;
-use team::{AGE_FILE, TeamServer};
+use team::{AGE_FILE, LOGIN_COOKIE, SESSION_COOKIE, TeamServer};
 use tempfile::TempDir;
 
 const WRONG_TOKEN: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -35,11 +35,11 @@ async fn an_account_outside_the_team_group_stays_anonymous() {
 
     let callback = server.log_in(CLIENT).await;
     let created = server
-        .create_as(("cookie", "pli_session=forged"), "1w")
+        .create_as(("cookie", &format!("{SESSION_COOKIE}=forged")), "1w")
         .await;
 
     assert_eq!(callback.status, StatusCode::SEE_OTHER);
-    assert_eq!(callback.cookie("pli_session"), None);
+    assert_eq!(callback.cookie(SESSION_COOKIE), None);
     assert_eq!(created.status, StatusCode::BAD_REQUEST);
 }
 
@@ -105,7 +105,7 @@ async fn a_session_cookie_sent_from_another_site_does_not_act_as_the_member() {
 async fn a_login_callback_whose_state_does_not_match_is_refused() {
     let server = TeamServer::start().await;
     let login = server.send(Method::GET, "/auth/login", &[], b"").await;
-    let cookie = login.cookie("pli_login").unwrap();
+    let cookie = login.cookie(LOGIN_COOKIE).unwrap();
 
     let callback = server
         .send(
@@ -117,7 +117,7 @@ async fn a_login_callback_whose_state_does_not_match_is_refused() {
         .await;
 
     assert_eq!(callback.status, StatusCode::BAD_REQUEST);
-    assert_eq!(callback.cookie("pli_session"), None);
+    assert_eq!(callback.cookie(SESSION_COOKIE), None);
 }
 
 #[tokio::test]
@@ -127,7 +127,7 @@ async fn a_login_callback_with_a_code_the_provider_refuses_is_refused() {
     let callback = server.log_in_with(|_| "never-issued".to_string()).await;
 
     assert_eq!(callback.status, StatusCode::BAD_REQUEST);
-    assert_eq!(callback.cookie("pli_session"), None);
+    assert_eq!(callback.cookie(SESSION_COOKIE), None);
 }
 
 #[tokio::test]
@@ -515,7 +515,7 @@ async fn a_key_is_replaced_only_when_the_member_asks_for_it() {
 async fn a_member_without_a_key_lands_on_the_key_page_after_login() {
     let server = TeamServer::start().await;
     let first = server.log_in(BOB).await;
-    let session = first.cookie("pli_session").unwrap();
+    let session = first.cookie(SESSION_COOKIE).unwrap();
     let key = pli_crypto::generate_identity();
     server.put_key(("cookie", &session), "", &key.public).await;
 
@@ -523,6 +523,27 @@ async fn a_member_without_a_key_lands_on_the_key_page_after_login() {
 
     assert_eq!(first.header("location"), "/key");
     assert_eq!(second.header("location"), "/");
+}
+
+#[tokio::test]
+async fn over_https_the_login_and_session_cookies_are_host_only_for_the_whole_site() {
+    let server = TeamServer::start().await;
+    let login = server.send(Method::GET, "/auth/login", &[], b"").await;
+    let callback = server.log_in(ALICE).await;
+    let session = callback.cookie(SESSION_COOKIE).unwrap();
+    let unprefixed = session.replacen("__Host-", "", 1);
+
+    let created = server.create_as(("cookie", &unprefixed), "1w").await;
+
+    for cookie in [
+        login.set_cookie(LOGIN_COOKIE).unwrap(),
+        callback.set_cookie(SESSION_COOKIE).unwrap(),
+    ] {
+        assert!(cookie.contains("; Path=/;"), "{cookie}");
+        assert!(cookie.contains("; Secure"), "{cookie}");
+        assert!(!cookie.contains("Domain"), "{cookie}");
+    }
+    assert_eq!(created.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

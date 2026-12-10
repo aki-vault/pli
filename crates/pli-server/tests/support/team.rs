@@ -11,6 +11,8 @@ use std::sync::Arc;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+pub const SESSION_COOKIE: &str = "__Host-pli_session";
+pub const LOGIN_COOKIE: &str = "__Host-pli_login";
 pub const AGE_FILE: &[u8] = b"age-encryption.org/v1\n-> stanza\n--- mac\nCIPHERTEXT-MARKER-51b0e2";
 
 pub struct Reply {
@@ -26,6 +28,14 @@ impl Reply {
             .unwrap_or_else(|| panic!("response without {name}"))
             .to_str()
             .unwrap()
+    }
+
+    pub fn set_cookie(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find(|value| value.starts_with(&format!("{name}=")))
     }
 
     pub fn cookie(&self, name: &str) -> Option<String> {
@@ -131,7 +141,7 @@ impl TeamServer {
             .1
             .into_owned();
         let code = code_for(&location);
-        let cookie = login.cookie("pli_login").expect("login state cookie");
+        let cookie = login.cookie(LOGIN_COOKIE).expect("login state cookie");
         self.send(
             Method::GET,
             &format!("/auth/callback?code={code}&state={state}"),
@@ -144,7 +154,7 @@ impl TeamServer {
     pub async fn session(&self, account: Account) -> String {
         self.log_in(account)
             .await
-            .cookie("pli_session")
+            .cookie(SESSION_COOKIE)
             .expect("member session cookie")
     }
 

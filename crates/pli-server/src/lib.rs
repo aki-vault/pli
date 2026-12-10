@@ -51,7 +51,7 @@ const SHA256_HEX_LEN: usize = 64;
 const SESSION_COOKIE: &str = "pli_session";
 const LOGIN_COOKIE: &str = "pli_login";
 const FETCH_SITE_HEADER: &str = "sec-fetch-site";
-const AUTH_PATH: &str = "/auth";
+const HOST_ONLY_PREFIX: &str = "__Host-";
 const LOGIN_PATH: &str = "/auth/login";
 const SESSION_SECONDS: i64 = 12 * 3_600;
 const LOGIN_SECONDS: i64 = 600;
@@ -444,9 +444,15 @@ pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> 
         .map(|(_, value)| value)
 }
 
-fn set_cookie(name: &str, value: &str, path: &str, max_age: i64, secure: bool) -> String {
-    let secure = if secure { "; Secure" } else { "" };
-    format!("{name}={value}; Path={path}; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}")
+fn cookie_name(name: &str, secure: bool) -> String {
+    let prefix = if secure { HOST_ONLY_PREFIX } else { "" };
+    format!("{prefix}{name}")
+}
+
+fn set_cookie(name: &str, value: &str, max_age: i64, secure: bool) -> String {
+    let attribute = if secure { "; Secure" } else { "" };
+    let name = cookie_name(name, secure);
+    format!("{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax{attribute}")
 }
 
 fn redirect(location: &str, cookies: &[String]) -> Response {
@@ -482,8 +488,9 @@ fn is_sha256_hex(value: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn session_verifier(headers: &HeaderMap) -> Option<String> {
-    cookie(headers, SESSION_COOKIE).map(|token| pli_crypto::token_verifier(token.as_bytes()))
+fn session_verifier(headers: &HeaderMap, secure: bool) -> Option<String> {
+    cookie(headers, &cookie_name(SESSION_COOKIE, secure))
+        .map(|token| pli_crypto::token_verifier(token.as_bytes()))
 }
 
 async fn member(
@@ -513,7 +520,7 @@ async fn member(
     if method != Method::GET && !same_origin {
         return Ok(None);
     }
-    match session_verifier(headers) {
+    match session_verifier(headers, oidc.secure_cookies) {
         Some(verifier) => state
             .store
             .session(&verifier, now())
@@ -670,13 +677,7 @@ async fn log_in(State(state): State<AppState>) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let (url, pending) = oidc.login();
-    let cookie = set_cookie(
-        LOGIN_COOKIE,
-        &pending,
-        AUTH_PATH,
-        LOGIN_SECONDS,
-        oidc.secure_cookies,
-    );
+    let cookie = set_cookie(LOGIN_COOKIE, &pending, LOGIN_SECONDS, oidc.secure_cookies);
     redirect(&url, &[cookie])
 }
 
@@ -689,11 +690,11 @@ async fn callback(
         return StatusCode::NOT_FOUND.into_response();
     };
     let secure = oidc.secure_cookies;
-    let forget_login = set_cookie(LOGIN_COOKIE, "", AUTH_PATH, 0, secure);
+    let forget_login = set_cookie(LOGIN_COOKIE, "", 0, secure);
     let (Some(code), Some(returned_state)) = (params.code, params.state) else {
         return redirect("/", &[forget_login]);
     };
-    let Some(pending) = cookie(&headers, LOGIN_COOKIE) else {
+    let Some(pending) = cookie(&headers, &cookie_name(LOGIN_COOKIE, secure)) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     let member = match oidc.complete(pending, &returned_state, &code).await {
@@ -721,18 +722,18 @@ async fn callback(
         Ok(None) => "/key",
         Err(e) => return internal_error(e),
     };
-    let session = set_cookie(SESSION_COOKIE, &token, "/", SESSION_SECONDS, secure);
+    let session = set_cookie(SESSION_COOKIE, &token, SESSION_SECONDS, secure);
     redirect(landing, &[session, forget_login])
 }
 
 async fn log_out(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let secure = state.oidc.as_ref().is_some_and(|oidc| oidc.secure_cookies);
-    if let Some(verifier) = session_verifier(&headers)
+    if let Some(verifier) = session_verifier(&headers, secure)
         && let Err(e) = state.store.close_session(&verifier)
     {
         return internal_error(e);
     }
-    redirect("/", &[set_cookie(SESSION_COOKIE, "", "/", 0, secure)])
+    redirect("/", &[set_cookie(SESSION_COOKIE, "", 0, secure)])
 }
 
 fn valid_label(label: Option<&str>) -> Option<Option<&str>> {
