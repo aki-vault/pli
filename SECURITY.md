@@ -57,7 +57,7 @@ The same purge deletes files from the bucket. What the provider keeps after a de
 ## Known limits
 
 - Admin rights are read at login and kept for the whole session. Removing someone from the admin group takes effect at their next login, up to 12 hours later.
-- API calls with a `Bearer` token are checked against the provider's userinfo endpoint on every request, but the token's audience is not checked: any token from the same provider whose userinfo lists the team group is accepted.
+- API calls with a `Bearer` token are checked against the provider's userinfo endpoint on every request. Before that, Pli reads the token's `aud` and `azp` claims without checking the signature, and refuses it unless one of them is the client id; userinfo then rejects a forged or altered token.
 - `/auth/logout` answers a GET, so another site can log a member out.
 - The anonymous quota trusts the last value of the configured client IP header. It is only sound when the server is reachable through a single trusted proxy. See the README.
 - Error reports sent to Sentry have share ids, tokens and verifiers replaced by `[redacted]`, but stack traces and host details are sent as they are, and a mail delivery error may quote the recipient's address.

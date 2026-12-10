@@ -84,6 +84,8 @@ Register `PLI_PUBLIC_URL` followed by `/auth/callback` as the redirect URI. Pli 
 
 `pli login` reuses the same client through the device authorization grant (RFC 8628), so the client must be public. It finds the issuer and client id at `/api/oidc`. On the provider, allow the device code and refresh token grants for the client and map the `offline_access` scope, or the session ends when the first access token expires. With Authentik, also set a device code flow on the brand.
 
+The API accepts a `Bearer` access token only if it is a JWT whose `aud` or `azp` claim is the client id, so the provider must issue JWT access tokens. Authentik does by default.
+
 ### Mail
 
 | Variable | Default | Meaning |

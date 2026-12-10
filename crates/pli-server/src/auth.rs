@@ -1,4 +1,6 @@
 use crate::store::Member;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openidconnect::core::{CoreClient, CoreGenderClaim, CoreProviderMetadata, CoreResponseType};
 use openidconnect::http::StatusCode;
 use openidconnect::{
@@ -8,6 +10,7 @@ use openidconnect::{
     Scope, SubjectIdentifier, UserInfoClaims, UserInfoError, reqwest,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fmt::Display;
 
 pub(crate) const CALLBACK_PATH: &str = "/auth/callback";
@@ -67,6 +70,22 @@ fn provider(error: impl Display) -> AuthError {
 
 fn same_secret(a: &str, b: &str) -> bool {
     pli_crypto::token_verifier(a.as_bytes()) == pli_crypto::token_verifier(b.as_bytes())
+}
+
+fn issued_to(token: &str, client_id: &str) -> bool {
+    let claims = token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload).ok())
+        .and_then(|json| serde_json::from_slice::<Value>(&json).ok())
+        .unwrap_or_default();
+    [&claims["aud"], &claims["azp"]]
+        .into_iter()
+        .any(|claim| match claim {
+            Value::String(audience) => audience == client_id,
+            Value::Array(audiences) => audiences.iter().any(|audience| audience == client_id),
+            _ => false,
+        })
 }
 
 impl Oidc {
@@ -160,6 +179,9 @@ impl Oidc {
     }
 
     pub(crate) async fn member_from_token(&self, token: &str) -> Result<Option<Member>, AuthError> {
+        if !issued_to(token, &self.login.client_id) {
+            return Err(AuthError::Rejected);
+        }
         self.member(AccessToken::new(token.to_string()), None).await
     }
 

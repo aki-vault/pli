@@ -2975,6 +2975,7 @@ version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "keyring-core",
@@ -3013,6 +3014,7 @@ dependencies = [
  "askama",
  "askama_web",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "getrandom 0.4.4",
  "http-body-util",

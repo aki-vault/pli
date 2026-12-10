@@ -8,7 +8,7 @@ mod team;
 use axum::http::Method;
 use axum::http::StatusCode;
 use pli_server::{Anonymous, Language, Mailer, ShareStatus, Store};
-use provider::{ALICE, BOB, CAROL, CLIENT, OUTAGE_TOKEN};
+use provider::{ALICE, BOB, CAROL, CLIENT, OTHER_CLIENT_ID, outage_token};
 use smtp::Inbox;
 use team::{AGE_FILE, TeamServer};
 use tempfile::TempDir;
@@ -48,11 +48,13 @@ async fn the_api_takes_an_oidc_access_token_as_a_bearer() {
     let server = TeamServer::start().await;
     let member = format!("Bearer {}", server.provider.access_token(ALICE));
     let outsider = format!("Bearer {}", server.provider.access_token(CLIENT));
+    let revoked = server.provider.access_token(ALICE);
+    server.provider.revoke(&revoked);
 
     let as_member = server.create_as(("authorization", &member), "1w").await;
     let as_outsider = server.create_as(("authorization", &outsider), "1w").await;
     let unknown = server
-        .create_as(("authorization", "Bearer revoked"), "1h")
+        .create_as(("authorization", &format!("Bearer {revoked}")), "1h")
         .await;
 
     assert_eq!(as_member.status, StatusCode::CREATED);
@@ -61,9 +63,21 @@ async fn the_api_takes_an_oidc_access_token_as_a_bearer() {
 }
 
 #[tokio::test]
+async fn a_bearer_issued_to_another_application_of_the_provider_is_refused() {
+    let server = TeamServer::start().await;
+    let token = server.provider.access_token_for(ALICE, OTHER_CLIENT_ID);
+
+    let created = server
+        .create_as(("authorization", &format!("Bearer {token}")), "1w")
+        .await;
+
+    assert_eq!(created.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn a_provider_outage_is_not_mistaken_for_a_refused_bearer() {
     let server = TeamServer::start().await;
-    let bearer = format!("Bearer {OUTAGE_TOKEN}");
+    let bearer = format!("Bearer {}", outage_token());
 
     let created = server.create_as(("authorization", &bearer), "1h").await;
 

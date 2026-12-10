@@ -4,6 +4,8 @@ use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openidconnect::core::{
     CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
     CoreRsaPrivateSigningKey,
@@ -53,7 +55,7 @@ pub const CLIENT: Account = Account {
     groups: &["staff"],
 };
 
-pub const OUTAGE_TOKEN: &str = "outage";
+pub const OTHER_CLIENT_ID: &str = "grafana";
 pub const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 pub struct Grant {
@@ -161,12 +163,31 @@ impl Provider {
     }
 
     pub fn access_token(&self, account: Account) -> String {
+        self.access_token_for(account, CLIENT_ID)
+    }
+
+    pub fn access_token_for(&self, account: Account, client_id: &str) -> String {
         let mut ledger = self.ledger.lock().unwrap();
         ledger.issued += 1;
-        let token = format!("token-{}", ledger.issued);
+        let token = jwt(json!({
+            "sub": account.sub,
+            "aud": client_id,
+            "azp": client_id,
+            "jti": ledger.issued,
+        }));
         ledger.tokens.insert(token.clone(), account);
         token
     }
+}
+
+fn jwt(claims: serde_json::Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+    format!("{header}.{payload}.signature")
+}
+
+pub fn outage_token() -> String {
+    jwt(json!({ "aud": CLIENT_ID, "azp": CLIENT_ID, "sub": "outage" }))
 }
 
 pub async fn discovery(State(provider): State<Provider>) -> Json<serde_json::Value> {
@@ -318,7 +339,7 @@ pub async fn userinfo(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    if token == OUTAGE_TOKEN {
+    if token == outage_token() {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let account = *provider
