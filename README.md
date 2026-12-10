@@ -223,7 +223,7 @@ pli get 'https://vault.example.com/d/<id>' -o access.txt
 pli logout
 ```
 
-The session is kept in the system keychain (Keychain on macOS, Secret Service on Linux), never in a plain file. A member's text and file shares get read receipts like those sent from the browser. `pli import-key` checks the backup with its passphrase and keeps it, still encrypted, in `~/.config/pli/key.age`. Reading a drop asks for that passphrase again. A member key is only created in the browser, on the "My key" page.
+The session is kept in the system keychain, never in a plain file: Keychain on macOS, Secret Service on a Linux desktop. On a Linux server without Secret Service, such as over SSH, it goes to the kernel keyring instead, which keeps it across logins but not across reboots: run `pli login` again after one. A member's text and file shares get read receipts like those sent from the browser. `pli import-key` checks the backup with its passphrase and keeps it, still encrypted, in `~/.config/pli/key.age`. Reading a drop asks for that passphrase again. A member key is only created in the browser, on the "My key" page.
 
 ## Reading a secret without a browser
 

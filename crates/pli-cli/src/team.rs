@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const KEYCHAIN_SERVICE: &str = "pli";
 const SCOPES: &str = "openid profile email offline_access";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_POLL_SECONDS: u64 = 5;
@@ -26,38 +25,6 @@ pub trait Tokens {
     fn load(&self, server: &str) -> Result<Option<Session>, Error>;
     fn save(&self, server: &str, session: &Session) -> Result<(), Error>;
     fn delete(&self, server: &str) -> Result<(), Error>;
-}
-
-pub struct Keychain;
-
-fn keychain_entry(server: &str) -> Result<keyring::Entry, Error> {
-    keyring::Entry::new(KEYCHAIN_SERVICE, server).map_err(|e| Error::Keychain(e.to_string()))
-}
-
-impl Tokens for Keychain {
-    fn load(&self, server: &str) -> Result<Option<Session>, Error> {
-        match keychain_entry(server)?.get_password() {
-            Ok(json) => serde_json::from_str(&json)
-                .map(Some)
-                .map_err(|e| Error::Keychain(e.to_string())),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(Error::Keychain(e.to_string())),
-        }
-    }
-
-    fn save(&self, server: &str, session: &Session) -> Result<(), Error> {
-        let json = serde_json::to_string(session).map_err(|e| Error::Keychain(e.to_string()))?;
-        keychain_entry(server)?
-            .set_password(&json)
-            .map_err(|e| Error::Keychain(e.to_string()))
-    }
-
-    fn delete(&self, server: &str) -> Result<(), Error> {
-        match keychain_entry(server)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(Error::Keychain(e.to_string())),
-        }
-    }
 }
 
 pub struct Verification {

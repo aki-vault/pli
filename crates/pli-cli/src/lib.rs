@@ -5,11 +5,13 @@ use std::fmt;
 use std::io::{self, Write};
 
 mod drops;
+mod keychain;
 mod team;
 mod upload;
 
 pub use drops::{DropLink, get_drop, unlock_key};
-pub use team::{Keychain, Member, Session, Tokens, Verification, login, logout, request};
+pub use keychain::Keychain;
+pub use team::{Member, Session, Tokens, Verification, login, logout, request};
 pub use upload::{MAX_FILE_BYTES, send_file};
 
 const PROTECTED: &str = "p.";
