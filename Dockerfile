@@ -1,4 +1,4 @@
-FROM rust:1-bookworm AS build
+FROM rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
 RUN rustup target add wasm32-unknown-unknown \
  && cargo install --locked wasm-pack@0.15.1
 WORKDIR /src
