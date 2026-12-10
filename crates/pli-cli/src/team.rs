@@ -10,7 +10,7 @@ const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_POLL_SECONDS: u64 = 5;
 const SLOW_DOWN_SECONDS: u64 = 5;
 const EXPIRY_MARGIN_SECONDS: u64 = 60;
-const LABEL_HEADER: &str = "pli-label";
+const LABEL_HEADER: &str = "Pli-Label";
 pub(crate) const REQUEST_PATH: &str = "/d/";
 
 #[derive(Clone, Serialize, Deserialize)]
