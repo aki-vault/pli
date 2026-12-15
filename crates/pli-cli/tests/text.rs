@@ -86,3 +86,30 @@ fn a_link_with_a_cut_key_is_damaged() {
 
     assert!(matches!(parsed, Err(pli_cli::Error::DamagedLink)));
 }
+
+#[test]
+fn the_server_remembered_at_login_serves_later_commands() {
+    let server = Server::start();
+    let config = TempDir::new().unwrap();
+    std::fs::create_dir(config.path().join("pli")).unwrap();
+    std::fs::write(
+        config.path().join("pli/server"),
+        format!("{}\n", server.url),
+    )
+    .unwrap();
+
+    let mut pli = std::process::Command::new(env!("CARGO_BIN_EXE_pli"))
+        .arg("send")
+        .env("XDG_CONFIG_HOME", config.path())
+        .env_remove("PLI_SERVER")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut pli.stdin.take().unwrap(), b"hunter2").unwrap();
+    let output = pli.wait_with_output().unwrap();
+
+    let link = String::from_utf8(output.stdout).unwrap();
+    assert!(link.starts_with(&format!("{}/s/", server.url)));
+    assert_eq!(read(link.trim(), None).unwrap(), b"hunter2");
+}

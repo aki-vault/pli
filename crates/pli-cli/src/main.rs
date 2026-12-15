@@ -9,6 +9,7 @@ use tempfile::NamedTempFile;
 
 const MAX_INPUT_BYTES: u64 = 10 * 1024 * 1024;
 const KEY_FILE: &str = "key.age";
+const SERVER_FILE: &str = "server";
 const PRIVATE_DIRECTORY: u32 = 0o700;
 
 #[derive(Parser)]
@@ -26,20 +27,32 @@ struct Cli {
 enum Command {
     #[command(about = "Log in as a team member through your browser")]
     Login {
-        #[arg(long, env = "PLI_SERVER", help = "Address of the Pli server")]
-        server: String,
+        #[arg(
+            long,
+            env = "PLI_SERVER",
+            help = "Address of the Pli server, remembered at login"
+        )]
+        server: Option<String>,
     },
     #[command(about = "Forget the team session kept in the system keychain")]
     Logout {
-        #[arg(long, env = "PLI_SERVER", help = "Address of the Pli server")]
-        server: String,
+        #[arg(
+            long,
+            env = "PLI_SERVER",
+            help = "Address of the Pli server, remembered at login"
+        )]
+        server: Option<String>,
     },
     #[command(about = "Encrypt a file or standard input and print its link")]
     Send {
         #[arg(help = "File to send, standard input when absent")]
         file: Option<PathBuf>,
-        #[arg(long, env = "PLI_SERVER", help = "Address of the Pli server")]
-        server: String,
+        #[arg(
+            long,
+            env = "PLI_SERVER",
+            help = "Address of the Pli server, remembered at login"
+        )]
+        server: Option<String>,
         #[arg(
             long,
             value_enum,
@@ -59,8 +72,12 @@ enum Command {
     #[command(about = "Ask a client for a drop and print the link to send them")]
     Request {
         label: String,
-        #[arg(long, env = "PLI_SERVER", help = "Address of the Pli server")]
-        server: String,
+        #[arg(
+            long,
+            env = "PLI_SERVER",
+            help = "Address of the Pli server, remembered at login"
+        )]
+        server: Option<String>,
         #[arg(
             long,
             value_enum,
@@ -105,12 +122,37 @@ fn new_passphrase() -> Result<String, Error> {
     Ok(passphrase)
 }
 
-fn key_path() -> Result<PathBuf, Error> {
+fn config_path(file: &str) -> Result<PathBuf, Error> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".config")))
         .ok_or_else(|| io::Error::other("cannot find a configuration directory"))?;
-    Ok(config.join("pli").join(KEY_FILE))
+    Ok(config.join("pli").join(file))
+}
+
+fn save_private(path: &Path, contents: &str) -> Result<(), Error> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no configuration directory"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIRECTORY)
+        .create(directory)?;
+    let mut partial = NamedTempFile::new_in(directory)?;
+    partial.write_all(contents.as_bytes())?;
+    partial.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn server(given: Option<String>) -> Result<String, Error> {
+    if let Some(server) = given {
+        return Ok(server);
+    }
+    let saved = fs::read_to_string(config_path(SERVER_FILE)?).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => io::Error::other("no server, run pli login --server first"),
+        _ => e,
+    })?;
+    Ok(saved.trim().to_string())
 }
 
 fn login(server: &str) -> Result<(), Error> {
@@ -122,6 +164,7 @@ fn login(server: &str) -> Result<(), Error> {
         eprintln!("Open {address} and confirm the code {}.", code.user_code);
     };
     pli_cli::login(server, &Keychain, show)?;
+    save_private(&config_path(SERVER_FILE)?, server)?;
     eprintln!("Logged in. The session is kept in the system keychain.");
     Ok(())
 }
@@ -172,23 +215,14 @@ fn import_key(file: Option<&Path>) -> Result<(), Error> {
     let backup = String::from_utf8(read_input(file, MAX_INPUT_BYTES)?)
         .map_err(|_| io::Error::other("the backup is not text"))?;
     pli_cli::unlock_key(&backup, &ask("Key passphrase: ")?)?;
-    let path = key_path()?;
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other("no directory for the key"))?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(PRIVATE_DIRECTORY)
-        .create(directory)?;
-    let mut partial = NamedTempFile::new_in(directory)?;
-    partial.write_all(backup.trim().as_bytes())?;
-    partial.persist(&path).map_err(|e| e.error)?;
+    let path = config_path(KEY_FILE)?;
+    save_private(&path, backup.trim())?;
     eprintln!("Imported your member key into {}.", path.display());
     Ok(())
 }
 
 fn member_secret() -> Result<String, Error> {
-    let backup = fs::read_to_string(key_path()?).map_err(|e| match e.kind() {
+    let backup = fs::read_to_string(config_path(KEY_FILE)?).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => io::Error::other("no member key, run pli import-key first"),
         _ => e,
     })?;
@@ -245,20 +279,22 @@ fn get(link: &str, path: Option<&Path>) -> Result<(), Error> {
 
 fn main() -> ExitCode {
     let outcome = match Cli::parse().command {
-        Command::Login { server } => login(&server),
-        Command::Logout { server } => pli_cli::logout(&server, &Keychain),
+        Command::Login { server: given } => server(given).and_then(|server| login(&server)),
+        Command::Logout { server: given } => {
+            server(given).and_then(|server| pli_cli::logout(&server, &Keychain))
+        }
         Command::Send {
             file,
-            server,
+            server: given,
             expires,
             passphrase,
-        } => send(&server, file.as_deref(), expires, passphrase),
+        } => server(given).and_then(|server| send(&server, file.as_deref(), expires, passphrase)),
         Command::Get { link, output } => get(&link, output.as_deref()),
         Command::Request {
             label,
-            server,
+            server: given,
             expires,
-        } => request(&server, &label, expires),
+        } => server(given).and_then(|server| request(&server, &label, expires)),
         Command::ImportKey { file } => import_key(file.as_deref()),
     };
     match outcome {
